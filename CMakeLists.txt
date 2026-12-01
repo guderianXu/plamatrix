@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 
 # ---- Project definition (CXX always; CUDA added conditionally) ----
 project(plamatrix
-    VERSION 1.1.0
+    VERSION 1.1.1
     DESCRIPTION "High-performance matrix library for point cloud processing"
     LANGUAGES CXX
 )

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <type_traits>
@@ -633,4 +634,37 @@ TEST(DenseDecompositions, AutomaticPolicyUsesPortableDecompositionsAtMeasuredCro
                 row == column ? 10.0F + static_cast<float>(row) : 0.01F * static_cast<float>(1 + std::min(row, column));
     const plamatrix::SelfAdjointEigenSolver<plamatrix::MatrixXf> eigen(symmetric);
     EXPECT_EQ(eigen.backend(), expected);
+}
+
+TEST(DenseDecompositions, FixedTallJacobiSvdCompletesAnOrthonormalNullSpace)
+{
+    // Each pair of unit bearings contributes one transposed epipolar constraint.
+    const std::array<std::array<double, 6>, 5> bearings{{
+        {{-0.24000768036865966, -0.14400460822119579, 0.96003072147463864,
+          -0.44324220717793628, -0.13297266215338088, 0.88648441435587255}},
+        {{0.04412957816406881, -0.11032394541017199, 0.99291550869154777,
+          -0.17399529131614228, -0.10874705707258896, 0.97872351365330046}},
+        {{0.19577758204863371, -0.058733274614590075, 0.97888791024316857,
+          0, -0.059892290727946683, 0.9982048454657787}},
+        {{-0.10842980012219665, 0.018071633353699428, 0.99393983445346934,
+          -0.27928698281345532, 0.01745543642584094, 0.96004900342125254}},
+        {{0.082999699541631472, 0.033199879816652574, 0.995996394499578,
+          -0.082999699541631472, 0.033199879816652574, 0.995996394499578}},
+    }};
+    plamatrix::Matrix<double, 9, 5> input;
+    for (int match = 0; match < 5; ++match)
+    {
+        for (int second = 0; second < 3; ++second)
+        {
+            for (int first = 0; first < 3; ++first)
+            {
+                input(3 * second + first, match) = bearings[match][3 + second] * bearings[match][first];
+            }
+        }
+    }
+    const auto svd = input.jacobiSvd<plamatrix::ComputeFullU>();
+    ASSERT_EQ(svd.info(), plamatrix::Success);
+    const auto nullSpace = svd.matrixU().template block<9, 4>(0, 5);
+    EXPECT_LT((input.transpose() * nullSpace).norm(), 1e-12);
+    EXPECT_LT((nullSpace.transpose() * nullSpace - plamatrix::Matrix4d::Identity()).norm(), 1e-12);
 }

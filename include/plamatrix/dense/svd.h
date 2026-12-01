@@ -355,13 +355,17 @@ namespace plamatrix::v1
                     {
                         for (Index row = 0; row < m; ++row)
                             _u(row, component) = row == candidate ? Scalar{1} : Scalar{};
-                        for (Index previous = 0; previous < component; ++previous)
+                        // A second pass removes residual components amplified by normalization.
+                        for (int pass = 0; pass < 2; ++pass)
                         {
-                            Scalar projection{};
-                            for (Index row = 0; row < m; ++row)
-                                projection += conjugateValue(_u(row, previous)) * _u(row, component);
-                            for (Index row = 0; row < m; ++row)
-                                _u(row, component) -= _u(row, previous) * projection;
+                            for (Index previous = 0; previous < component; ++previous)
+                            {
+                                Scalar projection{};
+                                for (Index row = 0; row < m; ++row)
+                                    projection += conjugateValue(_u(row, previous)) * _u(row, component);
+                                for (Index row = 0; row < m; ++row)
+                                    _u(row, component) -= _u(row, previous) * projection;
+                            }
                         }
                         norm = RealScalar{};
                         for (Index row = 0; row < m; ++row)

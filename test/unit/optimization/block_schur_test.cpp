@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -358,7 +359,13 @@ namespace plamatrix::internal
                 solveDampedSchurComplement(reduced_equations, 0.1, options, &reduced_step, &reduced_eliminated);
             ASSERT_TRUE(residual_report.converged) << residual_report.message;
             ASSERT_TRUE(reduced_report.converged) << reduced_report.message;
-            EXPECT_EQ(residual_step, reduced_step);
+            // The two assembly paths can round separate multiply-adds differently.
+            ASSERT_EQ(residual_step.size(), reduced_step.size());
+            for (std::size_t i = 0; i < residual_step.size(); ++i)
+            {
+                const double scale = std::max(1.0, std::abs(residual_step[i]));
+                EXPECT_NEAR(residual_step[i], reduced_step[i], 64.0 * std::numeric_limits<double>::epsilon() * scale);
+            }
             EXPECT_TRUE(residual_eliminated.empty());
             EXPECT_TRUE(reduced_eliminated.empty());
         }
