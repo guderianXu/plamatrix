@@ -1,6 +1,6 @@
 # PlaMatrix 代码架构文档
 
-本文档描述内部实现；除公开 Matrix/Map/Ref/Block/Transpose/表达式、Geometry 类型和求解器外，下文设备、存储与原语均位于 `plamatrix::internal`。内部头文件随安装提供是模板实现与模块后端集成所需，不构成公开兼容性承诺。旧类型名与旧路径不保留转发层。
+本文档描述内部实现；除公开 Matrix/Map/Ref/Block/Transpose/表达式、Geometry 类型和求解器外，下文设备、存储与原语均位于 `plamatrix::internal`。内部头文件随模板实现一并安装。PlaPoint 和 PlaBundle 使用独立的 [后端集成契约 v1](api/backend-contract.md)。旧类型名与旧路径不保留转发层。
 
 ---
 
@@ -71,7 +71,8 @@ include/plamatrix/
 ├── dense/                      Matrix、Map、表达式、分解
 ├── geometry/                   Quaternion、AngleAxis、Transform、欧拉角、Umeyama
 ├── sparse/                     SparseMatrix、Triplet、ConjugateGradient
-└── internal/                   不承诺兼容性的实现契约
+├── backend/v1/                 显式后端集成契约
+└── internal/                   私有实现
     ├── core/                   Device、执行上下文、分配器、错误、策略
     ├── dense/                  DenseStorage、底层视图、自动后端
     ├── sparse/                 CsrStorage、CooStorage、PCG 数值核

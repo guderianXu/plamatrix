@@ -1,6 +1,6 @@
 # 后端实现接口（非公开契约）
 
-本页供 PlaMatrix、PlaPoint、PlaBundle 的后端维护者使用。以下类型与函数位于 `plamatrix::internal`，须显式包含 `plamatrix/internal/...` 头文件，不承诺兼容性。代码片段中的未限定名称按该命名空间解释；应用代码使用公开矩阵、表达式与求解器。
+本页记录 PlaMatrix 的私有后端实现。代码片段中的未限定名称按 `plamatrix::internal` 解释。跨仓库调用使用 [后端集成契约 v1](backend-contract.md)。
 
 旧 `DenseMatrix`、`DeviceMatrix`、`CSRMatrix`、`COOMatrix`、`Vec3` 名称及旧头文件路径已删除，没有兼容别名。其实现分别归为 `DenseStorage`、`DeviceStorage`、`CsrStorage`、`CooStorage`、`PackedVector3`。这些类只描述后端布局与资源生命周期，不是另一套公开矩阵 API。
 

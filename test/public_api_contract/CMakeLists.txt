@@ -202,6 +202,49 @@ if(NOT public_header_works)
     message(FATAL_ERROR "Public Eigen-style header or implementation-access boundary is broken")
 endif()
 
+unset(backend_v1_headers_work CACHE)
+check_cxx_source_compiles([=[
+#include <plamatrix/backend/v1/cuda.h>
+#include <plamatrix/backend/v1/device.h>
+#include <plamatrix/backend/v1/execution.h>
+#include <plamatrix/backend/v1/execution_policy.h>
+#include <plamatrix/backend/v1/grouping.h>
+#include <plamatrix/backend/v1/indexing.h>
+#include <plamatrix/backend/v1/levenberg_marquardt.h>
+#include <plamatrix/backend/v1/matrix_view.h>
+#include <plamatrix/backend/v1/opencl_runtime.h>
+#include <plamatrix/backend/v1/reduction.h>
+#include <plamatrix/backend/v1/resident_matrix.h>
+#include <plamatrix/backend/v1/robust_loss.h>
+#include <plamatrix/backend/v1/schur.h>
+#include <plamatrix/backend/v1/small_matrix.h>
+#include <plamatrix/backend/v1/sparse_solver.h>
+#include <plamatrix/backend/v1/statistics.h>
+#include <plamatrix/backend/v1/vulkan_capabilities.h>
+#include <type_traits>
+namespace backend = plamatrix::backend::v1;
+static_assert(std::is_class_v<backend::ExecutionContext>);
+static_assert(std::is_class_v<backend::ResidentMatrix<float>>);
+static_assert(std::is_class_v<backend::ResidentCsrMatrix<float>>);
+static_assert(std::is_class_v<backend::BlockNormalEquations<double>>);
+static_assert(std::is_class_v<backend::opencl::OpenClDeviceInfo>);
+static_assert(std::is_same_v<decltype(backend::vulkan::hasUsableVulkanDevice()), bool>);
+int main() { return 0; }
+]=] backend_v1_headers_work)
+if(NOT backend_v1_headers_work)
+    message(FATAL_ERROR "Explicit PlaMatrix backend v1 headers are unavailable in a CPU-only build")
+endif()
+
+unset(backend_v1_leaks_from_umbrella CACHE)
+check_cxx_source_compiles([=[
+#include <plamatrix/plamatrix.h>
+using plamatrix::backend::v1::ExecutionContext;
+int main() { return 0; }
+]=] backend_v1_leaks_from_umbrella)
+if(backend_v1_leaks_from_umbrella)
+    message(FATAL_ERROR "The Eigen-style umbrella must leave the versioned backend opt-in")
+endif()
+
 set(_private_types
     "DenseMatrix"
     "CSRMatrix"

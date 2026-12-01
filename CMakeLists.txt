@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 
 # ---- Project definition (CXX always; CUDA added conditionally) ----
 project(plamatrix
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "High-performance matrix library for point cloud processing"
     LANGUAGES CXX
 )
@@ -269,6 +269,9 @@ if(PLAMATRIX_WITH_VULKAN)
 endif()
 
 # ---- OpenMP (always required for C++ CPU paths) ----
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NOT DEFINED OpenMP_CXX_FLAGS)
+    set(OpenMP_CXX_FLAGS "/openmp:experimental" CACHE STRING "OpenMP C++ flags with SIMD support on MSVC")
+endif()
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 
 # ---- Library target ----

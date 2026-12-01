@@ -9,6 +9,7 @@ PlaMatrix 是面向点云处理的高性能矩阵运算库，使用 C++17，支�
 - `include/plamatrix/core/types.h`：公开 `Index`。
 - `include/plamatrix/dense/`：Eigen 风格 `Matrix`、`Map`、表达式与分解。
 - `include/plamatrix/sparse/`：`Triplet`、`SparseMatrix`、`ConjugateGradient`。
+- `include/plamatrix/backend/v1/`：PlaPoint 和 PlaBundle 显式导入的后端集成契约。
 - `include/plamatrix/internal/`：执行上下文、DenseStorage/DeviceStorage/CSR/COO 存储、GPU 原语和通用数值实现；不属于公开契约，不恢复旧路径/旧类型兼容层。
 - `src/`：CPU OpenMP 实现、CUDA kernel、cuBLAS/cuSOLVER 调用和模板实例化。
 - `test/`：Google Test 单元测试、CPU/GPU 一致性测试、NumPy/SciPy 参考数据测试。

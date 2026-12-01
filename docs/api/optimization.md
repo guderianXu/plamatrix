@@ -1,6 +1,6 @@
 # 非线性优化 API（内部实现）
 
-本页描述 `plamatrix::internal` 实现接口，需显式包含 `plamatrix/internal/...` 头文件；不属于 Eigen 风格公开契约。BA 业务由 PlaBundle 负责，点云体素归组由 PlaPoint 负责。
+本页描述 `plamatrix::internal` 中的数值实现。跨仓库调用使用 [后端集成契约 v1](backend-contract.md)。BA 业务由 PlaBundle 负责，点云体素归组由 PlaPoint 负责。
 
 PlaMatrix 的 optimization 模块提供与具体业务无关的非线性最小二乘基础设施。它不知道相机、点云
 或摄影测量模型；调用方负责计算残差和雅可比，并把线性化结果写入块法方程。

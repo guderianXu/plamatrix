@@ -165,28 +165,30 @@ void parallelRoundRobinJacobi(DenseStorage<Scalar, Device::CPU>& u,
     {
         participants[static_cast<std::size_t>(column)] = column;
     }
+    const Index pair_count = participant_count / 2;
+    // Each pair writes a distinct slot. This also works with MSVC's OpenMP 2.0 reductions.
+    std::vector<Scalar> pair_maxima(static_cast<std::size_t>(pair_count));
     for (int sweep = 0; sweep < maxJacobiSweeps; ++sweep)
     {
         Scalar maximum_correlation = Scalar(0);
         for (Index round = 0; round < participant_count - 1; ++round)
         {
-            Scalar round_maximum = Scalar(0);
-            #pragma omp parallel for schedule(static) reduction(max:round_maximum) \
-                if(column_count >= 64 && !omp_in_parallel())
-            for (Index pair = 0; pair < participant_count / 2; ++pair)
+            #pragma omp parallel for schedule(static) if(column_count >= 64 && !omp_in_parallel())
+            for (Index pair = 0; pair < pair_count; ++pair)
             {
                 const Index first = participants[static_cast<std::size_t>(pair)];
-                const Index second = participants[static_cast<std::size_t>(
-                    participant_count - 1 - pair)];
+                const Index second = participants[static_cast<std::size_t>(participant_count - 1 - pair)];
+                Scalar pair_maximum = Scalar(0);
                 if (first >= 0 && second >= 0)
                 {
-                    Scalar pair_maximum = Scalar(0);
-                    applyOneSidedJacobiPair(
-                        u, vt, first, second, epsilon, &pair_maximum);
-                    round_maximum = std::max(round_maximum, pair_maximum);
+                    applyOneSidedJacobiPair(u, vt, first, second, epsilon, &pair_maximum);
                 }
+                pair_maxima[static_cast<std::size_t>(pair)] = pair_maximum;
             }
-            maximum_correlation = std::max(maximum_correlation, round_maximum);
+            for (const Scalar pair_maximum : pair_maxima)
+            {
+                maximum_correlation = std::max(maximum_correlation, pair_maximum);
+            }
             const Index last = participants.back();
             for (Index index = participant_count - 1; index > 1; --index)
             {

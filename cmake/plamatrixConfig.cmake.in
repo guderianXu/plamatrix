@@ -1,7 +1,11 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(OpenMP)
+# PlaMatrix's public numerical headers use OpenMP SIMD in MSVC builds.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NOT DEFINED OpenMP_CXX_FLAGS)
+    set(OpenMP_CXX_FLAGS "/openmp:experimental" CACHE STRING "OpenMP C++ flags with SIMD support on MSVC")
+endif()
+find_dependency(OpenMP COMPONENTS CXX)
 if(@PLAMATRIX_WITH_CUDA@)
     find_dependency(CUDAToolkit)
 endif()

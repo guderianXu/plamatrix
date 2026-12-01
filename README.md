@@ -5,9 +5,9 @@ PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++
 提供专用的 CSR Jacobi-PCG 路径。项目最初服务于
 [PlaScan](https://github.com/guderianXu/plascan)，也可以作为独立 CMake 库集成。
 
-> **项目状态：** 当前版本为 `0.1.0`，处于活跃开发阶段。CPU/CUDA 矩阵 API 已覆盖主要功能；
+> **项目状态：** 当前版本为 `1.1.0`，处于活跃开发阶段。CPU/CUDA 矩阵 API 已覆盖主要功能；
 > OpenCL/Vulkan 同时覆盖基础稠密算术、通用 QR/SVD/自伴特征分解与稀疏迭代求解。
-> `0.x` 阶段公开 API 仍可能随性能和下游需求调整。
+> 各后端的支持范围见下文。
 
 ## 目录
 
@@ -47,7 +47,8 @@ CPU 块 Schur 求解器会在显式 workspace 中复用固定拓扑的 CSR 结�
 | OpenCL | float/double 基础稠密算术、Householder QR、Jacobi/BDC SVD、自伴特征分解、resident CSR-PCG、Schur 数值装配 | OpenCL 1.2 |
 | Vulkan | float 基础稠密算术、Householder QR、Jacobi/BDC SVD、自伴特征分解、resident CSR-PCG、可选 cooperative-matrix 与设备常驻 Schur 路径 | Vulkan 1.1、`glslangValidator` |
 
-表中列出的是库内部能力，并非每项都有公开自动调度入口。显式设备执行和生命周期约束见[后端实现接口](docs/api/backend-internals.md)。
+PlaPoint 和 PlaBundle 通过 [后端集成契约 v1](docs/api/backend-contract.md) 使用显式执行与通用求解能力。
+设备与生命周期约束见 [后端实现](docs/api/backend-internals.md)。
 
 ## 五分钟构建
 

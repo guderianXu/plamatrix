@@ -347,7 +347,7 @@ sudo cmake --install build --prefix /usr/local
 └── lib/cmake/plamatrix/ # CMake 包配置
 ```
 
-公开入口为 `<plamatrix/plamatrix.h>`。`include/plamatrix/internal/` 也随模板实现安装，但不是公开兼容性契约。三维向量使用 `Vector3f`/`Vector3d`，旧 `Vec3` 类型和旧头文件路径已删除。启用的 CUDA、OpenCL、Vulkan 链接依赖由包配置自动查找。
+公开数值入口为 `<plamatrix/plamatrix.h>`。后端集成使用随包安装的 [`<plamatrix/backend/v1/...>`](api/backend-contract.md) 头文件。三维向量使用 `Vector3f`/`Vector3d`，旧 `Vec3` 类型和旧头文件路径已删除。启用的 CUDA、OpenCL、Vulkan 链接依赖由包配置自动查找。
 
 其他项目通过 `find_package(plamatrix)` 即可引用。
 
