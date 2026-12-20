@@ -61,6 +61,20 @@ RHS 非零则求解明确失败。直接解未通过严格残差复核时，最�
 通用 CUDA/OpenCL/Vulkan
 `blockPcg()` 也可接收调用方提供的连续 row-major 逆对角块。
 
+### CUDA 约化系统的传输
+
+同一 workspace 可以串行复用。CUDA 路径保存上一次上传的约化右端与块 Jacobi 逆块的主机副本，
+逐字节比较后分别上传发生变化的数组。相同拓扑仍会重新计算数值。连接关系变化时，即使维度和
+非零元数相同，也重建设备索引与求解缓存。切换设备或装配后端以及调用 `workspace.clear()`
+也会使对应缓存失效。无初值时在设备清零，每次显式提供初值都会重新上传。
+
+`SchurComplementSolverReport` 提供 `cudaRhsUploadBytes`、`cudaInverseUploadBytes`、
+`cudaInitialGuessUploadBytes`、`cudaSolutionDownloadBytes`。对应的主机调用耗时为
+`cudaRhsUploadSeconds`、`cudaInverseUploadSeconds`、`cudaPcgSeconds`、`cudaDownloadSeconds`，
+其中 PCG 计时不包含初值处理。上传计时包含内容比较和快照维护，可能包含前序设备工作的等待。
+这些数值只覆盖主求解阶段，装配输入与可选低精度初解单独处理。装配耗时见 `schurAssemblySeconds`。
+各分项包含在已有总耗时中。报告结构增加了字段，升级库时应重新编译使用该结构的调用方。
+
 ## LM 阻尼策略
 
 `LevenbergMarquardtStrategy` 只管理阻尼上下界和接受/拒绝计数。调用方负责计算候选目标函数并调用

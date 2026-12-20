@@ -263,6 +263,11 @@ namespace plamatrix::internal::block_schur_detail
                     }
                 }
             }
+            // Equal dimensions and nnz do not imply the same CSR graph.
+            workspace._acceleratedState.reset();
+            workspace._mixedPrecisionState.reset();
+            workspace._deviceAssemblyState.reset();
+            workspace._vulkanAssemblyState.reset();
             ++workspace._patternBuildCount;
         }
 
@@ -446,6 +451,17 @@ namespace plamatrix::internal::block_schur_detail
         static std::shared_ptr<void>& mixedPrecisionState(SchurComplementSolverWorkspace<Scalar>& workspace)
         {
             return workspace._mixedPrecisionState;
+        }
+
+        template <typename Scalar>
+        static void selectAssemblyBackend(SchurComplementSolverWorkspace<Scalar>& workspace,
+                                          SchurComplementLinearBackend backend)
+        {
+            if (workspace._assemblyBackend == backend) return;
+            workspace._deviceAssemblyState.reset();
+            workspace._acceleratedState.reset();
+            workspace._mixedPrecisionState.reset();
+            workspace._assemblyBackend = backend;
         }
 
         template <typename Scalar>
@@ -716,6 +732,7 @@ namespace plamatrix::internal::block_schur_detail
                                      (backend == SchurComplementLinearBackend::Vulkan && std::is_same_v<Scalar, float>);
         if (device_assembly)
         {
+            SchurComplementSolverWorkspaceAccess::selectAssemblyBackend(workspace, backend);
             std::vector<Scalar> flattened_primary_cross;
             flattened_primary_cross.reserve(primary_cross_blocks.size() *
                                             static_cast<std::size_t>(primary_size * primary_size));

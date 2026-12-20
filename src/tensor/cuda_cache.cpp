@@ -100,6 +100,7 @@ namespace plamatrix::internal::tensor
 #else
         PLAMATRIX_CHECK_CUDA(cudaFree(pointer)); // Cache construction is disabled on older runtimes.
 #endif
+        ++_evictions;
         entry->second.pop_back();
         _cached_bytes -= entry->first;
         --_cached_blocks;

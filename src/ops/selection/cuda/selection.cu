@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include "plamatrix/internal/ops/reduction.h"
 #include <cmath>
@@ -255,7 +256,7 @@ namespace plamatrix::internal::selection
         void compute(const tensor::Storage& input, tensor::Storage& values, tensor::Storage& indices,
                      TopkShape p, bool largest)
         {
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(input.context->execution->device().index)));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(static_cast<int>(input.context->execution->device().index));
             const auto stream = cuda::NativeAccess::stream(*input.context->execution);
             const auto* x = static_cast<const Scalar*>(input.pointer()) + p.offset;
             auto* y = static_cast<Scalar*>(values.pointer());

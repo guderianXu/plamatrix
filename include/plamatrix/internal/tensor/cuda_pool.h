@@ -36,10 +36,15 @@ namespace plamatrix::internal::tensor
         std::uint64_t reservedBytes() const;
         // Retained payload only; excludes active allocations, events and CUDA-pool reserved pages.
         std::size_t cachedBytes() const noexcept;
+        std::uint64_t cacheHits() const noexcept { return _hits; }
+        std::uint64_t trims() const noexcept { return _trims; }
+        std::uint64_t retries() const noexcept { return _retries; }
+        std::uint64_t evictions() const noexcept;
 
     private:
         ExecutionContext& _execution;
         int _device;
+        std::uint64_t _hits = 0, _trims = 0, _retries = 0;
         std::unique_ptr<CudaReadyCache> _cache;
 #if CUDART_VERSION >= 11020
         cudaMemPool_t _pool = nullptr;

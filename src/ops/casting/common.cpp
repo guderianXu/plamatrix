@@ -7,7 +7,7 @@ namespace plamatrix::internal::casting
         tensorops::sameDevice(source, target);
         if (target.numel() == 0) return;
         auto& context = *tensor::Access::storage(target).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
+        auto lock = context.acquire();
         auto t = tensorops::task(tensorops::expanded(source, target.sizes()), source, source, target);
         t.parameters.args[0] = static_cast<int>(source.dtype());
         t.parameters.args[1] = static_cast<int>(target.dtype());

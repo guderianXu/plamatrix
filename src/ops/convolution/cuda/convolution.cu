@@ -1,3 +1,5 @@
+#include "plamatrix/internal/cuda/device_guard.h"
+#include "plamatrix/internal/cuda/handles.h"
 #include "plamatrix/internal/ops/convolution.h"
 
 #include <climits>
@@ -13,28 +15,6 @@ namespace plamatrix::internal::convolution
     using tensor::Storage;
     namespace
     {
-        struct CudaState
-        {
-            cublasHandle_t handle = nullptr;
-            int device = 0;
-            CudaState()
-            {
-                PLAMATRIX_CHECK_CUDA(cudaGetDevice(&device));
-                PLAMATRIX_CHECK_CUBLAS(cublasCreate(&handle));
-                try { PLAMATRIX_CHECK_CUBLAS(cublasSetMathMode(handle, CUBLAS_PEDANTIC_MATH)); }
-                catch (...) { static_cast<void>(cublasDestroy(handle)); throw; }
-            }
-            ~CudaState()
-            {
-                if (!handle) return;
-                int previous = device;
-                static_cast<void>(cudaGetDevice(&previous));
-                static_cast<void>(cudaSetDevice(device));
-                static_cast<void>(cublasDestroy(handle));
-                if (previous != device) static_cast<void>(cudaSetDevice(previous));
-            }
-        };
-
         template <typename Scalar>
         __global__ void unfold(const Scalar* input, Scalar* patches, ConvParameters p)
         {
@@ -84,7 +64,7 @@ namespace plamatrix::internal::convolution
             const auto columns = p.oc / p.groups;
             if (p.tile > INT_MAX || p.inner > INT_MAX || columns > INT_MAX)
                 throw std::overflow_error("Conv2d CUDA GEMM dimensions exceed cuBLAS int range");
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(input.context->execution->device().index)));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(static_cast<int>(input.context->execution->device().index));
             auto stream = cuda::NativeAccess::stream(*input.context->execution);
             const auto* x = static_cast<const Scalar*>(input.pointer());
             const auto* w = static_cast<const Scalar*>(weight.pointer()) +
@@ -102,9 +82,8 @@ namespace plamatrix::internal::convolution
                 PLAMATRIX_CHECK_CUDA(cudaGetLastError());
             }
             const Scalar alpha = Scalar(1), beta = Scalar(0);
-            if (!workspace.backend_state) workspace.backend_state = std::make_shared<CudaState>();
-            const auto handle = std::static_pointer_cast<CudaState>(workspace.backend_state)->handle;
-            PLAMATRIX_CHECK_CUBLAS(cublasSetStream(handle, stream));
+            cuda::Handles lease(cuda::BlasMode::Pedantic);
+            const auto handle = lease.blas(stream);
             if constexpr (std::is_same_v<Scalar, float>)
             {
                 PLAMATRIX_CHECK_CUBLAS(cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N,

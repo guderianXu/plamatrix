@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 
 #include "plamatrix/internal/cuda/native.h"
@@ -75,7 +76,7 @@ namespace plamatrix::internal::convolution
     void convCudaDirect(const Tensor& input, const Tensor& weight, const Tensor& bias, Tensor& output,
                         const ConvShape& shape, ConvParameters parameters)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         auto& context = *tensor::Access::storage(output).context->execution;
         const auto stream = internal::cuda::NativeAccess::stream(context);
         switch (input.dtype())

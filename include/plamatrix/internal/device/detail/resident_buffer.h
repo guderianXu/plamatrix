@@ -1,4 +1,6 @@
 #pragma once
+#include "plamatrix/internal/cuda/device_guard.h"
+
 
 #include <cstddef>
 #include <cstring>
@@ -104,11 +106,13 @@ public:
             return;
 #ifdef PLAMATRIX_WITH_CUDA
         case Backend::Cuda:
-            checkCuda(cudaSetDevice(static_cast<int>(_context->device().index)));
+        {
+            cuda::DeviceGuard guard(static_cast<int>(_context->device().index));
             checkCuda(cudaMemcpyAsync(
                 _data, source._data, bytes, cudaMemcpyDeviceToDevice, cuda::NativeAccess::stream(*_context)));
             _context->synchronize();
             return;
+        }
 #endif
 #ifdef PLAMATRIX_WITH_OPENCL
         case Backend::OpenCl:
@@ -145,7 +149,7 @@ public:
 #ifdef PLAMATRIX_WITH_CUDA
         if (_context->backend() == Backend::Cuda)
         {
-            checkCuda(cudaSetDevice(static_cast<int>(_context->device().index)));
+            cuda::DeviceGuard guard(static_cast<int>(_context->device().index));
             checkCuda(cudaMemcpyAsync(_data, source, bytesFor(count), cudaMemcpyHostToDevice,
                                       cuda::NativeAccess::stream(*_context)));
             _context->synchronize();
@@ -190,7 +194,7 @@ public:
 #ifdef PLAMATRIX_WITH_CUDA
         if (_context->backend() == Backend::Cuda)
         {
-            checkCuda(cudaSetDevice(static_cast<int>(_context->device().index)));
+            cuda::DeviceGuard guard(static_cast<int>(_context->device().index));
             checkCuda(cudaMemcpyAsync(destination, _data, bytesFor(count), cudaMemcpyDeviceToHost,
                                       cuda::NativeAccess::stream(*_context)));
             _context->synchronize();
@@ -264,7 +268,7 @@ private:
             if (_context->backend() == Backend::Cuda)
             {
 #ifdef PLAMATRIX_WITH_CUDA
-                checkCuda(cudaSetDevice(static_cast<int>(_context->device().index)));
+                cuda::DeviceGuard guard(static_cast<int>(_context->device().index));
                 _data = GpuAllocator<Scalar>::allocate(_count);
                 return;
 #else
@@ -317,6 +321,7 @@ private:
         if (_context != nullptr && _context->backend() == Backend::Cuda)
         {
 #ifdef PLAMATRIX_WITH_CUDA
+            cuda::DeviceGuard guard(static_cast<int>(_context->device().index), std::nothrow);
             GpuAllocator<Scalar>::deallocateNoThrow(_data, _count);
 #endif
         }

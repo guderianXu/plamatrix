@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -95,8 +96,8 @@ namespace plamatrix::internal::candidates
             static_cast<int>((p.output[1] - 1) / TILE_Y + 1),
             static_cast<int>(output.numel() / p.output[1] / p.output[2])};
         auto& context = *tensor::Access::storage(input).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+        auto lock = context.acquire();
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         const auto stream = cuda::NativeAccess::stream(*context.execution);
         switch (input.dtype())
         {

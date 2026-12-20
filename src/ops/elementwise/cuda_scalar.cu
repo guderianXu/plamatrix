@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -50,10 +51,10 @@ namespace plamatrix::internal::tensorops
         {
             const T b = converted<T>(value), hi = converted<T>(upper);
             auto& owner = *tensor::Access::storage(input).context;
-            std::lock_guard<std::recursive_mutex> lock(owner.mutex);
+            auto lock = owner.acquire();
             output = empty(input.sizes(), input.options());
             if (input.numel() == 0) return;
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
             const auto stream = internal::cuda::NativeAccess::stream(*owner.execution);
             const auto groups = static_cast<unsigned>(std::min<Index>((input.numel() - 1) / 256 + 1, 65535));
             switch (op)

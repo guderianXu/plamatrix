@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -191,7 +192,7 @@ namespace plamatrix::internal::casting
         }();
         auto& owner = *tensor::Access::storage(task.out).context;
         // casting::copy owns owner.mutex through launch, synchronization and status inspection.
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(task.out.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(task.out.device().index());
         const auto stream = cuda::NativeAccess::stream(*owner.execution);
         const auto groups = static_cast<unsigned>(std::min<Index>(
             (task.parameters.count - 1) / 256 + 1, tensor::CUDA_INDEX_STATUS_GROUPS));

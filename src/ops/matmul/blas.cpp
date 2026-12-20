@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include "plamatrix/internal/ops/tensor_ops.h"
 #include "../gemm_batch.h"
 #ifdef PLAMATRIX_WITH_CUDA
@@ -75,7 +76,7 @@ namespace plamatrix::internal::tensorops
             auto* out = t.out.data_ptr<T>();
 #ifdef PLAMATRIX_WITH_CUDA
             auto& context = *tensor::Access::storage(t.out).context->execution;
-            if (t.out.is_cuda()) PLAMATRIX_CHECK_CUDA(cudaSetDevice(t.out.device().index()));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(t.out.is_cuda() ? t.out.device().index() : -1);
 #endif
             Index stride_a = 0, stride_b = 0;
             const auto run = batchRun(a, b, stride_a, stride_b);

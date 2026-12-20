@@ -29,7 +29,7 @@ PlaCV 和 PlaMatch 借助公开 Tensor 交接已完成的单波段数据，影�
 
 GPU 内存池按设备序号分桶，并支持显式缓存字节上限。异步 GPU 到 CPU 的 DenseStorage 传输
 使用 pinned host storage；CUDA 求解器临时缓冲区采用 RAII，异常路径也会释放资源。cuBLAS
-和 cuSOLVER handle 按线程及当前 CUDA device 管理，Schur CUDA 执行结束后恢复调用者的设备。
+和 cuSOLVER 句柄按设备和工作模式复用。CUDA 设备切换使用作用域保护，返回时恢复调用者的设备。
 
 在结果会被完整覆盖的路径中，CPU/GPU 输出矩阵使用未初始化存储；块布局的尺寸乘法会先做
 溢出检查。OpenCL PCG 支持通过 `convergenceCheckInterval` 降低残差回读频率，编译程序缓存
@@ -615,25 +615,17 @@ OpenMP 并行区，依次执行对角 POTRF、panel TRSM 和 4×4 tiled 下三�
 
 ---
 
-## 9. Handle 生命周期策略
+## 9. CUDA 句柄生命周期
 
-cuBLAS 和 cuSOLVER handle 使用**懒初始化 static 局部变量**模式：
+`src/core/cuda_handles.cpp` 为每个 CUDA 设备维护独立的空闲句柄缓存。矩阵乘法、稠密求解和分解、
+卷积、Tensor 求解与常驻 PCG 按操作独占借用句柄。借用时绑定本次操作的流。
+cuBLAS 的主机标量、设备标量、严格数学模式各用一组，cuSOLVER 使用独立的一组。
+已有专用工作区的块 PCG 仍由工作区管理自己的句柄。
 
-```cpp
-cublasHandle_t getCublasHandle() {
-    static cublasHandle_t handle = [] {
-        cublasHandle_t h;
-        cublasCreate(&h);
-        return h;
-    }();
-    return handle;
-}
-```
-
-- C++11 保证 `static` 局部变量初始化线程安全
-- 整个进程生命周期复用同一个 handle
-- 不做显式 destroy（进程退出时自动清理）
-- 三个独立 handle：`gemm.cu`（cuBLAS）、`decomposition.cu`（cuSOLVER）、`solver.cu`（cuSOLVER）
+每组最多缓存两个空闲句柄。临界区只负责取出和归还，创建、计算和多余句柄的销毁都在锁外。
+缓存析构时在相应设备上释放剩余句柄。这种方式避免在 Windows 线程退出回调中执行 CUDA 清理。
+`cuda::DeviceGuard` 在有需要时切换到目标卡，作用域结束或异常展开时恢复原设备。
+析构期间使用不抛出异常的版本。
 
 ---
 

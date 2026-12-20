@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include "plamatrix/internal/tensor/storage.h"
 #include "plamatrix/internal/tensor/scalar.h"
 #include "plamatrix/internal/ops/tensor_ops.h"
@@ -118,7 +119,7 @@ namespace plamatrix::v1
         if (impl::nonOverlapping(_sizes, _strides, true)) result._strides = _strides;
         auto& source = impl::Access::storage(*this);
         auto& target = impl::Access::storage(result);
-        std::lock_guard<std::recursive_mutex> lock(source.context->mutex);
+        auto lock = source.context->acquire();
         if (is_contiguous() && _offset == 0 && _numel == source.count && !source.borrowed)
             target.copyFrom(source);
         else
@@ -212,9 +213,9 @@ namespace plamatrix::v1
     void Tensor::synchronize() const
     {
         auto& storage = impl::Access::storage(*this);
-        std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+        auto lock = storage.context->acquire();
 #ifdef PLAMATRIX_WITH_CUDA
-        if (device().is_cuda()) PLAMATRIX_CHECK_CUDA(cudaSetDevice(device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(device().is_cuda() ? device().index() : -1);
 #endif
         storage.context->execution->synchronize();
     }

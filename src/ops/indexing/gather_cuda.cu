@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 
 #include "plamatrix/internal/cuda/native.h"
@@ -127,8 +128,8 @@ namespace plamatrix::internal::tensorops
         // A zero output can leave index entries unvisited; retain the ordinary validation in that case.
         if (tensor::checkedProduct(shape) == 0) return false;
         auto& owner = *tensor::Access::storage(input).context;
-        std::lock_guard<std::recursive_mutex> lock(owner.mutex);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+        auto lock = owner.acquire();
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         auto result = empty(shape, input.options());
         Task task{input, index, input, result};
         task.parameters.kind = Kind::Gather;

@@ -454,6 +454,20 @@ ctest --test-dir plamatch/build/tensor -V
 每项预热 3 次后统计 31 次同步调用的中位数和 P95，单位为微秒。
 输出包含 Top-K、排序索引、前缀和、前缀最大值和中位数。
 
+### CUDA 常驻 PCG 基准
+
+启用 CUDA、双精度和 `PLAMATRIX_BUILD_BENCHMARKS` 后执行
+
+```bash
+cmake --build build --target plamatrix_resident_pcg_benchmark
+./build/benchmark/plamatrix_resident_pcg_benchmark
+```
+
+基准在 0 号卡上求解 4096 阶对称三对角系统。矩阵和右端预先上传，初值每次清零。
+预热两次后统计 15 次同步求解的中位数和 P95（毫秒），计时之外逐行重算真实残差。
+检查 `ResidentCudaPcg.*`、`BlockSchurAcceleratedTest.Cuda*` 和 `TensorCudaPool.*` 测试，
+双卡交替测试需至少两张可见 CUDA 卡。
+
 ### 批量线性代数基准
 
 同时开启 `PLAMATRIX_BUILD_BENCHMARKS`、`PLAMATRIX_USE_FLOAT` 和 `PLAMATRIX_USE_DOUBLE` 后运行

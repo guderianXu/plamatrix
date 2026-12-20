@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
+#include "plamatrix/tensor/cuda_memory.h"
 #include <mutex>
 
 #include "plamatrix/internal/device/detail/resident_buffer.h"
@@ -17,6 +19,23 @@ namespace plamatrix::internal::tensor
     {
         std::shared_ptr<ExecutionContext> execution;
         std::recursive_mutex mutex;
+        CudaMemoryStats stats;
+
+        std::unique_lock<std::recursive_mutex> acquire()
+        {
+            std::unique_lock<std::recursive_mutex> lock(mutex, std::defer_lock);
+            if (execution->backend() != Backend::Cuda)
+                lock.lock();
+            else if (!lock.try_lock())
+            {
+                const auto start = std::chrono::steady_clock::now();
+                lock.lock();
+                ++stats.lockContentions;
+                stats.lockWaitNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start).count();
+            }
+            return lock;
+        }
         // Diagnostic payload counter, updated under mutex. Metadata/status transfers are separate.
         std::uint64_t host_download_bytes = 0;
         // Serialized Tensor reductions reuse at most 16 MiB per context; destroyed before execution.

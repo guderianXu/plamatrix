@@ -809,6 +809,56 @@ namespace plamatrix::internal
         }
 
 #ifdef PLAMATRIX_WITH_CUDA
+        TEST(BlockSchurAcceleratedTest, CudaTransferReuseTracksContentAndTopology)
+        {
+            int count = 0;
+            if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) GTEST_SKIP();
+            SchurComplementSolverOptions<double> options;
+            options.linearBackend = SchurComplementLinearBackend::Cuda;
+            options.relativeTolerance = 1e-12;
+            SchurComplementSolverWorkspace<double> workspace;
+            std::vector<double> camera, point;
+            const auto solve = [&](int second, double residual, double damping)
+            {
+                BlockNormalEquations<double> system(3, 1, 1, 1);
+                const double one = 1, two = 2, prior = 0.25;
+                system.addResidualBlock(0, 0, &two, &one, &residual, 1, 1.0);
+                system.addResidualBlock(second, 0, &one, &two, &prior, 1, 1.0);
+                for (int i = 0; i < 3; ++i) system.addPrimaryResidualBlock(i, &one, &prior, 1, 1.0);
+                const auto report = solveDampedSchurComplement(system, damping, options, workspace, &camera, &point);
+                SchurComplementSolverOptions<double> cpu;
+                cpu.relativeTolerance = options.relativeTolerance;
+                std::vector<double> expected, eliminated;
+                const auto reference = solveDampedSchurComplement(system, damping, cpu, &expected, &eliminated);
+                EXPECT_TRUE(report.converged && reference.converged);
+                EXPECT_TRUE(report.schurAssemblyOnDevice);
+                EXPECT_EQ(report.cudaSolutionDownloadBytes, 3 * sizeof(double));
+                EXPECT_GT(report.cudaPcgSeconds, 0.0);
+                for (int i = 0; i < 3; ++i) EXPECT_NEAR(camera.at(i), expected.at(i), 1e-9);
+                EXPECT_NEAR(point.at(0), eliminated.at(0), 1e-9);
+                return report;
+            };
+            const auto first = solve(1, 1, 0.1);
+            EXPECT_EQ(first.cudaRhsUploadBytes, 24u);
+            EXPECT_EQ(first.cudaInverseUploadBytes, 24u);
+            EXPECT_EQ(first.cudaInitialGuessUploadBytes, 0u);
+            const auto same = solve(1, 1, 0.1);
+            EXPECT_TRUE(same.schurPatternReused);
+            EXPECT_EQ(same.cudaRhsUploadBytes + same.cudaInverseUploadBytes, 0u);
+            const auto changed = solve(1, 2, 0.1);
+            EXPECT_GT(changed.cudaRhsUploadBytes, 0u);
+            EXPECT_EQ(changed.cudaInverseUploadBytes, 0u);
+            EXPECT_GT(solve(1, 2, 0.2).cudaInverseUploadBytes, 0u);
+            // Same dimensions and nnz, but the coupled cameras are now 0 and 2.
+            const auto swapped = solve(2, 2, 0.2);
+            EXPECT_FALSE(swapped.schurPatternReused);
+            EXPECT_EQ(workspace.patternBuildCount(), 2u);
+            options.useInitialGuess = true;
+            EXPECT_EQ(solve(2, 2, 0.2).cudaInitialGuessUploadBytes, 24u);
+            workspace.clear();
+            EXPECT_EQ(solve(2, 2, 0.2).cudaInverseUploadBytes, 24u);
+        }
+
         TEST(BlockSchurAcceleratedTest, CudaMatchesDenseDampedNormalEquation)
         {
             int device_count = 0;

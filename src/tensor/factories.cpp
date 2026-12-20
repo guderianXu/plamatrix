@@ -10,7 +10,7 @@ namespace plamatrix::v1
     {
         const auto count = impl::checkedProduct(shape);
         const auto context = impl::contextFor(options.device(), options.dtype());
-        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto lock = context->acquire();
         auto storage = std::make_shared<impl::Storage>(context, options.dtype(), count);
         return impl::Access::make(std::move(storage), std::move(shape));
     }

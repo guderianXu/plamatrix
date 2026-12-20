@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstring>
 
@@ -71,7 +72,7 @@ namespace plamatrix::internal::tensorops
     void fillCuda(Tensor& target, std::uint64_t bits, bool dense, bool serial)
     {
         auto& context = *tensor::Access::storage(target).context->execution;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(target.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(target.device().index());
         const auto stream = cuda::NativeAccess::stream(context);
         ReductionWorkspace overflow;
         if (dense)

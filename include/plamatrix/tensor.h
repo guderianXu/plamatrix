@@ -1,5 +1,6 @@
 #pragma once
 #include "plamatrix/tensor/tensor.h"
+#include "plamatrix/tensor/cuda_memory.h"
 #include "plamatrix/tensor/ops/selection.h"
 #include "plamatrix/tensor/ops/ordering.h"
 #include "plamatrix/tensor/ops/masking.h"

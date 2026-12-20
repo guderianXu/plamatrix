@@ -123,5 +123,18 @@ plamatrix::VectorXd y = bicg.solve(nonsymmetric_rhs);
 `GpuPreferred` 优先尝试 GPU 后允许 CPU，`GpuRequired` 要求选中的设备路径成功。使用 IC/ILUT
 的 CG 和 BiCGSTAB 当前在 CPU 执行，因为设备后端尚无等价预条件器或 BiCGSTAB 内核。
 
+### CUDA 常驻 PCG
+
+`pcg(matrix, rhs, solution, options, context)` 的常驻 CUDA 入口在上下文流上执行。
+初始残差和第 1 次迭代分别检查，之后每批最多执行 8 次迭代。点积、步长、搜索方向系数
+和停止标志保留在设备上，Jacobi 对角线每次求解只提取一次。达到容差后冻结解和有效
+迭代计数，剩余已入队的工作不会改写结果。开启 `recordResidualHistory` 时仍保留初始值
+和每个有效迭代的残差。传入取消令牌后每轮都检查取消，不等待整批结束。
+
+`report.iterations` 表示有效迭代数，`report.diagnostics.commandSubmissions` 在此入口统计
+包含初始检查在内的状态读回批次数。最终残差是迭代递推值，验证时可独立计算 `||Ax-b||₂`。
+非有限残差、非正曲率或非正预条件残差会产生 `NumericalFailure`。
+独立的块 Jacobi-PCG 仍使用自己的 `convergenceCheckInterval`。
+
 大型 BA 问题仍应使用 PlaMatrix 的块 Schur 求解器；通用稀疏求解器适合点云、Poisson、
 图优化和项目中其他 CSR 线性系统。

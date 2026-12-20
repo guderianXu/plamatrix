@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/handles.h"
 #include "plamatrix/internal/dense/auto_backend.h"
 
 #include <algorithm>
@@ -99,25 +100,6 @@ namespace plamatrix::internal::detail
         }
 
 #ifdef PLAMATRIX_WITH_CUDA
-        cublasHandle_t cudaBlasHandle()
-        {
-            static thread_local cublasHandle_t handle = nullptr;
-            static thread_local int handleDevice = -1;
-            int currentDevice = 0;
-            PLAMATRIX_CHECK_CUDA(cudaGetDevice(&currentDevice));
-            if (handle != nullptr && handleDevice != currentDevice)
-            {
-                PLAMATRIX_CHECK_CUBLAS(cublasDestroy(handle));
-                handle = nullptr;
-            }
-            if (handle == nullptr)
-            {
-                PLAMATRIX_CHECK_CUBLAS(cublasCreate(&handle));
-                handleDevice = currentDevice;
-            }
-            return handle;
-        }
-
         template <typename Scalar>
         Scalar cudaDot(const DenseStorage<Scalar, Device::GPU>& left, const DenseStorage<Scalar, Device::GPU>& right)
         {
@@ -126,8 +108,8 @@ namespace plamatrix::internal::detail
             if (left.size() > static_cast<Index>(std::numeric_limits<int>::max()))
                 throw Error(ErrorCode::InvalidArgument, "CUDA dense dot size exceeds the cuBLAS int range");
             Scalar result{};
-            cublasHandle_t handle = cudaBlasHandle();
-            PLAMATRIX_CHECK_CUBLAS(cublasSetStream(handle, nullptr));
+            cuda::Handles lease;
+            const auto handle = lease.blas(nullptr);
             if constexpr (std::is_same_v<Scalar, float>)
                 PLAMATRIX_CHECK_CUBLAS(
                     cublasSdot(handle, static_cast<int>(left.size()), left.data(), 1, right.data(), 1, &result));

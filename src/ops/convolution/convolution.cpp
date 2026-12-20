@@ -164,7 +164,7 @@ namespace plamatrix::internal::convolution
         const auto w = weight.contiguous();
         const auto b = options.bias.defined() ? options.bias.contiguous() : Tensor();
         auto& storage = Access::storage(x);
-        std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+        auto lock = storage.context->acquire();
         reserveWorkspace(x, shape, options, workspace);
         if (!output.defined() || output.sizes() != shape.outputShape() || output.dtype() != input.dtype() ||
             output.device() != input.device() || !output.is_contiguous())

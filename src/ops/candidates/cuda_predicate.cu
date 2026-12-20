@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -80,11 +81,11 @@ namespace plamatrix::internal::candidates
         if (type == kUInt8 || type == kUInt16 || type == kInt32) type = kInt64;
         const auto scalar = wrappedValue(value, wrapped_type);
         auto& owner = *tensor::Access::storage(input).context;
-        std::lock_guard<std::recursive_mutex> lock(owner.mutex);
+        auto lock = owner.acquire();
         const auto source = input.to(type);
         output = empty(input.sizes(), input.options().dtype(kBool));
         if (output.numel() == 0) return true;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         const auto stream = cuda::NativeAccess::stream(*owner.execution);
         switch (type)
         {

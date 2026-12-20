@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <string>
@@ -19,7 +20,7 @@ namespace plamatrix::internal::tensor
             return nullptr;
         }
         const auto device = static_cast<int>(context.execution->device().index);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(device);
         int can_map = 0, unified = 0;
         PLAMATRIX_CHECK_CUDA(cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device));
         PLAMATRIX_CHECK_CUDA(cudaDeviceGetAttribute(&unified, cudaDevAttrUnifiedAddressing, device));

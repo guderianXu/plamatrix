@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -28,32 +29,6 @@ namespace plamatrix::internal
 {
     namespace
     {
-
-#ifdef PLAMATRIX_WITH_CUDA
-        class ScopedCudaDevice
-        {
-        public:
-            explicit ScopedCudaDevice(int requested) : _previous(-1)
-            {
-                PLAMATRIX_CHECK_CUDA(cudaGetDevice(&_previous));
-                if (requested >= 0 && requested != _previous)
-                {
-                    PLAMATRIX_CHECK_CUDA(cudaSetDevice(requested));
-                }
-            }
-
-            ~ScopedCudaDevice() noexcept
-            {
-                if (_previous >= 0)
-                {
-                    static_cast<void>(cudaSetDevice(_previous));
-                }
-            }
-
-        private:
-            int _previous;
-        };
-#endif
 
         using block_schur_detail::addMatrixVector;
         using block_schur_detail::addTransposeMatrixVector;
@@ -114,7 +89,7 @@ namespace plamatrix::internal
 
 #ifdef PLAMATRIX_WITH_CUDA
         const bool uses_cuda = options.linearBackend == SchurComplementLinearBackend::Cuda;
-        ScopedCudaDevice device_guard(uses_cuda ? options.deviceIndex : -1);
+        cuda::DeviceGuard device_guard(uses_cuda ? options.deviceIndex : -1);
 #endif
 
         SchurComplementSolverReport<Scalar> report;

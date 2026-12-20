@@ -1,4 +1,5 @@
 #include "plamatrix/internal/tensor/storage.h"
+#include "plamatrix/internal/tensor/cuda_pool.h"
 
 #include <map>
 #include <utility>
@@ -138,6 +139,37 @@ namespace plamatrix::internal::tensor
 
 namespace plamatrix::v1
 {
+    CudaMemoryStats cudaMemoryStats(Device device)
+    {
+        if (!device.is_cuda()) throw std::invalid_argument("Expected a CUDA device");
+        auto context = internal::tensor::contextFor(device, kInt64);
+        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto stats = context->stats;
+#ifdef PLAMATRIX_WITH_CUDA
+        if (const auto& pool = context->cuda_pool)
+        {
+            stats.poolEnabled = pool->enabled();
+            stats.cachedBytes = pool->cachedBytes();
+            stats.reservedBytes = pool->reservedBytes();
+            stats.cacheHits = pool->cacheHits();
+            stats.evictions = pool->evictions();
+            stats.trims = pool->trims();
+            stats.retries = pool->retries();
+        }
+#endif
+        return stats;
+    }
+
+    void trimCudaMemory(Device device)
+    {
+        if (!device.is_cuda()) throw std::invalid_argument("Expected a CUDA device");
+        auto context = internal::tensor::contextFor(device, kInt64);
+        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+#ifdef PLAMATRIX_WITH_CUDA
+        if (context->cuda_pool) context->cuda_pool->trim();
+#endif
+    }
+
     Device defaultDevice(ScalarType dtype)
     {
         return internal::tensor::publicDevice(*internal::tensor::contextFor(Device(kAuto), dtype)->execution);

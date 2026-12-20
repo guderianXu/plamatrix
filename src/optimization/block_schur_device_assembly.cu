@@ -1,4 +1,5 @@
 #include "block_schur_device_assembly.h"
+#include "plamatrix/internal/cuda/device_guard.h"
 
 #include "block_schur_sparse_assembly.h"
 
@@ -36,6 +37,8 @@ namespace plamatrix::internal::block_schur_detail
                 if (_data)
                 {
                     PLAMATRIX_CHECK_CUDA(cudaFree(_data));
+                    _data = nullptr;
+                    _count = 0;
                 }
                 PLAMATRIX_CHECK_CUDA(cudaMalloc(&_data, required * sizeof(Value)));
                 _count = required;
@@ -71,6 +74,8 @@ namespace plamatrix::internal::block_schur_detail
 
         template <typename Scalar> struct CudaAssemblyState
         {
+            int device = -1;
+            bool topologyValid = false;
             DeviceArray<Scalar> primary;
             DeviceArray<Scalar> inverse;
             DeviceArray<Scalar> primaryCross;
@@ -239,9 +244,17 @@ namespace plamatrix::internal::block_schur_detail
             const std::size_t value_count = base_kinds.size();
             auto& opaque_state = SchurComplementSolverWorkspaceAccess::deviceAssemblyState(workspace);
             auto state = std::static_pointer_cast<CudaAssemblyState<Scalar>>(opaque_state);
-            if (!state)
+            int device = -1;
+            PLAMATRIX_CHECK_CUDA(cudaGetDevice(&device));
+            if (!state || state->device != device)
             {
-                state = std::make_shared<CudaAssemblyState<Scalar>>();
+                state = std::shared_ptr<CudaAssemblyState<Scalar>>(new CudaAssemblyState<Scalar>,
+                    [device](CudaAssemblyState<Scalar>* value) noexcept
+                    {
+                        cuda::DeviceGuard guard(device, std::nothrow);
+                        delete value;
+                    });
+                state->device = device;
                 opaque_state = state;
                 upload_topology = true;
             }
@@ -249,6 +262,8 @@ namespace plamatrix::internal::block_schur_detail
             state->inverse.upload(eliminated_inverse);
             state->primaryCross.upload(primary_cross_values);
             state->cross.upload(cross_values);
+            const bool need_topology = upload_topology || !state->topologyValid;
+            state->topologyValid = false;
             const bool resized_topology =
                 state->baseKinds.ensure(base_kinds.size()) | state->baseIndices.ensure(base_indices.size()) |
                 state->blockSlots.ensure(value_block_slots.size()) | state->rows.ensure(local_rows.size()) |
@@ -256,7 +271,7 @@ namespace plamatrix::internal::block_schur_detail
                 state->termEliminated.ensure(term_eliminated.size()) | state->termLeft.ensure(term_left_cross.size()) |
                 state->termRight.ensure(term_right_cross.size()) |
                 state->crossEliminatedBlocks.ensure(cross_eliminated_blocks.size());
-            if (upload_topology || resized_topology)
+            if (need_topology || resized_topology)
             {
                 state->baseKinds.upload(base_kinds);
                 state->baseIndices.upload(base_indices);
@@ -269,6 +284,7 @@ namespace plamatrix::internal::block_schur_detail
                 state->termRight.upload(term_right_cross);
                 state->crossEliminatedBlocks.upload(cross_eliminated_blocks);
             }
+            state->topologyValid = true;
             state->output.ensure(value_count);
 
             constexpr int block_size = 256;

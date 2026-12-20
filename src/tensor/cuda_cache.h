@@ -20,6 +20,7 @@ namespace plamatrix::internal::tensor
         bool retain(void* pointer, std::size_t bytes);
         void forget(void* pointer) noexcept;
         void clear();
+        std::uint64_t evictions() const noexcept { return _evictions; }
         std::size_t bytes() const noexcept
         {
             return _cached_bytes;
@@ -36,6 +37,7 @@ namespace plamatrix::internal::tensor
         bool _cache_small;
         std::unordered_map<void*, Block> _blocks;
         std::map<std::size_t, std::vector<void*>> _free;
+        std::uint64_t _evictions = 0;
         std::size_t _cached_bytes = 0;
         std::size_t _cached_blocks = 0;
         std::size_t _cached_small_blocks = 0;

@@ -89,7 +89,7 @@ namespace plamatrix::v1
                 {
                     const Index inner = input.dim() ? source.stride(dim) : 1;
                     auto& storage = internal::tensor::Access::storage(source);
-                    std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+                    auto lock = storage.context->acquire();
                     if (n == 1)
                     {
                         v.copy_(source);

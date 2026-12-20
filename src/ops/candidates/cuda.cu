@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include "algorithm.h"
 #include "plamatrix/internal/core/error_check.h"
@@ -65,7 +66,7 @@ namespace plamatrix::internal::candidates
     void cuda(const Task& t)
     {
         auto& context = *tensor::Access::storage(*t.a).context->execution;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(context.device().index)));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(static_cast<int>(context.device().index));
         const auto stream = internal::cuda::NativeAccess::stream(context);
         if (t.operation == Operation::Compact)
         {

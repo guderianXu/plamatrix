@@ -120,7 +120,7 @@ namespace plamatrix::internal::tensorops
             serial = !dense && !tensor::nonOverlapping(canonical.sizes(), canonical.strides());
         }
         auto& context = *tensor::Access::storage(target).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
+        auto lock = context.acquire();
         if (target.is_cpu())
         {
             switch (target.dtype())

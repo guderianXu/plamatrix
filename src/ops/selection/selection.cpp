@@ -63,7 +63,7 @@ namespace plamatrix::v1
         const auto& source = internal::tensor::Access::storage(contiguous);
         auto& v = internal::tensor::Access::storage(values);
         auto& i = internal::tensor::Access::storage(indices);
-        std::lock_guard<std::recursive_mutex> lock(source.context->mutex);
+        auto lock = source.context->acquire();
         switch (input.device().type())
         {
         case kCPU: impl::topkCpu(source, v, i, shape, largest); break;

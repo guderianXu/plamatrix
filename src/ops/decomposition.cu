@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/handles.h"
 #include <algorithm>
 #include <sstream>
 #include <stdexcept>
@@ -16,26 +17,6 @@ namespace plamatrix::internal
 
 namespace
 {
-
-/// Lazily initialized cuSOLVER handle
-cusolverDnHandle_t getCusolverHandle()
-{
-    static thread_local cusolverDnHandle_t handle = nullptr;
-    static thread_local int handle_device = -1;
-    int current_device = 0;
-    PLAMATRIX_CHECK_CUDA(cudaGetDevice(&current_device));
-    if (handle != nullptr && handle_device != current_device)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDestroy(handle));
-        handle = nullptr;
-    }
-    if (handle == nullptr)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(cusolverDnCreate(&handle));
-        handle_device = current_device;
-    }
-    return handle;
-}
 
 int checkedCusolverInt(Index value, const char* name)
 {
@@ -70,7 +51,8 @@ svdGpuImpl(const DenseStorage<Scalar, Device::GPU>& A)
         return std::make_tuple(std::move(u), std::move(singular_values), std::move(vt));
     }
 
-    cusolverDnHandle_t handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
 
     signed char jobu  = 'A';  // All m columns of U
     signed char jobvt = 'A';  // All n rows of Vt
@@ -244,7 +226,8 @@ qrGpuImpl(const DenseStorage<Scalar, Device::GPU>& A)
     if (!m || !n) throw std::runtime_error("QR: input matrix has zero dimensions");
     const int rows = checkedCusolverInt(m, "QR m"), cols = checkedCusolverInt(n, "QR n");
     const int k = std::min(rows, cols);
-    const auto handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
     auto r = DenseStorage<Scalar, Device::GPU>::uninitialized(m, n);
     auto q = DenseStorage<Scalar, Device::GPU>::uninitialized(m, m);
     detail::CudaBuffer tau_buffer(static_cast<std::size_t>(k) * sizeof(Scalar));
@@ -301,7 +284,8 @@ DenseStorage<Scalar, Device::GPU> eighGpuImpl(const DenseStorage<Scalar, Device:
         throw std::runtime_error("Eigh: input matrix must be square");
     }
 
-    cusolverDnHandle_t handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
 
     int n_int = checkedCusolverInt(n, "Eigh n");
     int lda   = n_int;
@@ -406,7 +390,8 @@ eighDecompositionGpuImpl(const DenseStorage<Scalar, Device::GPU>& input)
                                    static_cast<std::size_t>(n * n) * sizeof(Scalar),
                                    cudaMemcpyDeviceToDevice));
     auto values = DenseStorage<Scalar, Device::GPU>::uninitialized(n, 1);
-    cusolverDnHandle_t handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
     const auto mode = CUSOLVER_EIG_MODE_VECTOR;
     const auto triangle = CUBLAS_FILL_MODE_LOWER;
     int workspace_size = 0;
@@ -484,7 +469,8 @@ DenseStorage<Scalar, Device::GPU> choleskyGpuImpl(const DenseStorage<Scalar, Dev
                                    input.data(),
                                    static_cast<std::size_t>(n * n) * sizeof(Scalar),
                                    cudaMemcpyDeviceToDevice));
-    cusolverDnHandle_t handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
     int workspace_size = 0;
     if constexpr (std::is_same_v<Scalar, float>)
     {

@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include "../scan.h"
 #include "plamatrix/internal/core/error_check.h"
@@ -98,7 +99,7 @@ namespace plamatrix::internal::selection
 
     void scanCuda(const Tensor& x, Tensor& y, Tensor& indices, Index n, Index inner, Scan op)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(x.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(x.device().index());
         auto& context = *tensor::Access::storage(x).context->execution;
         const auto stream = cuda::NativeAccess::stream(context);
         Index* ids = indices.defined() ? indices.data_ptr<Index>() : nullptr;

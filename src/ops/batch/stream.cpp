@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <cstring>
 #include <mutex>
 #include "stream.h"
@@ -28,7 +29,7 @@ namespace plamatrix::v1
 
             bool ready() const override
             {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(owner->device.index()));
+                ::plamatrix::internal::cuda::DeviceGuard device_guard(owner->device.index());
                 const auto status = cudaEventQuery(event);
                 if (status == cudaErrorNotReady) return false;
                 PLAMATRIX_CHECK_CUDA(status);
@@ -37,7 +38,7 @@ namespace plamatrix::v1
 
             void wait() override
             {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(owner->device.index()));
+                ::plamatrix::internal::cuda::DeviceGuard device_guard(owner->device.index());
                 if (recorded) PLAMATRIX_CHECK_CUDA(cudaEventSynchronize(event));
                 else PLAMATRIX_CHECK_CUDA(cudaStreamSynchronize(owner->stream));
                 if (recorded && finish) finish();
@@ -46,7 +47,7 @@ namespace plamatrix::v1
 
             ~Fence() noexcept override
             {
-                static_cast<void>(cudaSetDevice(owner->device.index()));
+                ::plamatrix::internal::cuda::DeviceGuard device_guard(owner->device.index(), std::nothrow);
                 static_cast<void>(cudaEventDestroy(event));
             }
         };
@@ -55,7 +56,7 @@ namespace plamatrix::v1
         {
             if (stream)
             {
-                static_cast<void>(cudaSetDevice(device.index()));
+                ::plamatrix::internal::cuda::DeviceGuard device_guard(device.index(), std::nothrow);
                 static_cast<void>(cudaStreamDestroy(stream));
             }
         }
@@ -70,7 +71,7 @@ namespace plamatrix::v1
 #ifdef PLAMATRIX_WITH_CUDA
         if (device.is_cuda())
         {
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(device.index()));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(device.index());
             PLAMATRIX_CHECK_CUDA(cudaStreamCreateWithFlags(&_state->stream, cudaStreamNonBlocking));
         }
 #endif
@@ -99,7 +100,7 @@ namespace plamatrix::v1
         const auto* source = static_cast<const unsigned char*>(Access::storage(packed).pointer()) +
                              static_cast<std::size_t>(Access::offset(packed)) * width;
         auto* destination = Access::storage(work.outputs.front()).pointer();
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(device().index());
         void* buffer = nullptr;
         PLAMATRIX_CHECK_CUDA(cudaMallocHost(&buffer, size));
         auto staging = std::shared_ptr<void>(buffer, [](void* p) { static_cast<void>(cudaFreeHost(p)); });
@@ -127,7 +128,7 @@ namespace plamatrix::internal::batch
                                          std::function<void()> finish)
     {
         if (!queue.device().is_cuda()) throw std::invalid_argument("A CUDA stream is required");
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(queue.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(queue.device().index());
         const auto& state = queue._state;
         auto fence = std::make_shared<TensorStream::State::Fence>(state, std::move(finish));
         std::exception_ptr error;

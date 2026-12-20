@@ -161,6 +161,7 @@ if(PLAMATRIX_WITH_CUDA)
         dense/dense_matrix.cu
         dense/dense_ops.cu
         dense/elementwise.cu
+        core/cuda_handles.cpp
         ops/gemm.cu
         ops/decomposition.cu
         ops/grouping.cu

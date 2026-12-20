@@ -1,7 +1,9 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include "block_schur_accelerated.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -37,7 +39,25 @@ namespace plamatrix::internal::block_schur_detail
             std::unique_ptr<DenseStorage<Scalar, Device::GPU>> solution;
             std::unique_ptr<DenseStorage<Scalar, Device::GPU>> inverseBlocks;
             IterativeSolverWorkspace<Scalar> solverWorkspace;
+            std::vector<Scalar> lastRhs;
+            std::vector<Scalar> lastInverse;
         };
+
+        using Clock = std::chrono::steady_clock;
+
+        template <typename Scalar>
+        std::size_t uploadChanged(const Scalar* source, std::size_t count, Scalar* destination,
+                                  std::vector<Scalar>& previous)
+        {
+            const auto bytes = count * sizeof(Scalar);
+            if (!bytes || (previous.size() == count && std::memcmp(previous.data(), source, bytes) == 0))
+                return 0;
+            // Never trust a cached snapshot after a failed transfer.
+            previous.clear();
+            PLAMATRIX_CHECK_CUDA(cudaMemcpy(destination, source, bytes, cudaMemcpyHostToDevice));
+            previous.assign(source, source + count);
+            return bytes;
+        }
 #endif
 
         template <typename Scalar> DenseStorage<Scalar, Device::CPU> makeDenseVector(const std::vector<Scalar>& values)
@@ -217,10 +237,7 @@ namespace plamatrix::internal::block_schur_detail
         if (options.linearBackend == SchurComplementLinearBackend::Cuda)
         {
 #ifdef PLAMATRIX_WITH_CUDA
-            if (options.deviceIndex >= 0)
-            {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(options.deviceIndex));
-            }
+            cuda::DeviceGuard device_guard(options.deviceIndex);
             int active_device = 0;
             PLAMATRIX_CHECK_CUDA(cudaGetDevice(&active_device));
             cudaDeviceProp properties{};
@@ -230,10 +247,16 @@ namespace plamatrix::internal::block_schur_detail
             auto& opaque_state = SchurComplementSolverWorkspaceAccess::acceleratedState(workspace);
             auto state = std::static_pointer_cast<CudaSchurState<Scalar>>(opaque_state);
             const bool reusable = state && state->deviceIndex == active_device && state->matrix &&
-                                  state->matrix->rows() == matrix.rows() && state->matrix->nnz() == matrix.nnz();
+                                  state->matrix->rows() == matrix.rows() && state->matrix->nnz() == matrix.nnz() &&
+                                  state->inverseBlocks->rows() == inverse_blocks_cpu->rows();
             if (!reusable)
             {
-                state = std::make_shared<CudaSchurState<Scalar>>();
+                state = std::shared_ptr<CudaSchurState<Scalar>>(new CudaSchurState<Scalar>,
+                    [active_device](CudaSchurState<Scalar>* value) noexcept
+                    {
+                        cuda::DeviceGuard guard(active_device, std::nothrow);
+                        delete value;
+                    });
                 state->deviceIndex = active_device;
                 state->matrix =
                     std::make_unique<CsrStorage<Scalar, Device::GPU>>(matrix.rows(), matrix.cols(), matrix.nnz());
@@ -241,7 +264,6 @@ namespace plamatrix::internal::block_schur_detail
                 state->solution = std::make_unique<DenseStorage<Scalar, Device::GPU>>(matrix.rows(), 1);
                 state->inverseBlocks =
                     std::make_unique<DenseStorage<Scalar, Device::GPU>>(inverse_blocks_cpu->rows(), 1);
-                opaque_state = state;
             }
             if (options.schurValuesOnDevice)
             {
@@ -267,18 +289,26 @@ namespace plamatrix::internal::block_schur_detail
                                                 cudaMemcpyHostToDevice));
             }
             detail::CSRMatrixAccess::completeAsyncWrite(*state->matrix, true);
-            PLAMATRIX_CHECK_CUDA(cudaMemcpy(state->rhs->data(),
-                                            rhs_cpu.data(),
-                                            static_cast<std::size_t>(matrix.rows()) * sizeof(Scalar),
-                                            cudaMemcpyHostToDevice));
-            PLAMATRIX_CHECK_CUDA(cudaMemcpy(state->solution->data(),
-                                            solution_cpu.data(),
-                                            static_cast<std::size_t>(matrix.rows()) * sizeof(Scalar),
-                                            cudaMemcpyHostToDevice));
-            PLAMATRIX_CHECK_CUDA(cudaMemcpy(state->inverseBlocks->data(),
-                                            inverse_blocks_cpu->data(),
-                                            static_cast<std::size_t>(inverse_blocks_cpu->rows()) * sizeof(Scalar),
-                                            cudaMemcpyHostToDevice));
+            if (!reusable) opaque_state = state;
+            const auto rhs_start = Clock::now();
+            report.cudaRhsUploadBytes = uploadChanged(rhs_cpu.data(), matrix.rows(), state->rhs->data(), state->lastRhs);
+            const auto inverse_start = Clock::now();
+            report.cudaRhsUploadSeconds = std::chrono::duration<double>(inverse_start - rhs_start).count();
+            report.cudaInverseUploadBytes = uploadChanged(inverse_blocks_cpu->data(), inverse_blocks_cpu->rows(),
+                                                           state->inverseBlocks->data(), state->lastInverse);
+            report.cudaInverseUploadSeconds = std::chrono::duration<double>(Clock::now() - inverse_start).count();
+
+            // PCG overwrites the previous solution. A cold start must always zero it.
+            const auto vector_bytes = static_cast<std::size_t>(matrix.rows()) * sizeof(Scalar);
+            if (mixed_precision_used || (options.useInitialGuess && solution->size() == static_cast<std::size_t>(matrix.rows())))
+            {
+                PLAMATRIX_CHECK_CUDA(cudaMemcpy(state->solution->data(), solution_cpu.data(), vector_bytes,
+                                                cudaMemcpyHostToDevice));
+                report.cudaInitialGuessUploadBytes = vector_bytes;
+            }
+            else
+                PLAMATRIX_CHECK_CUDA(cudaMemset(state->solution->data(), 0, vector_bytes));
+            const auto pcg_start = Clock::now();
             IterativeSolverOptions cuda_iterative_options = iterative_options;
             cuda_iterative_options.convergenceCheckInterval = 8;
             const auto iterative_report = blockPcg(*state->matrix,
@@ -288,10 +318,14 @@ namespace plamatrix::internal::block_schur_detail
                                                    block_size,
                                                    state->solverWorkspace,
                                                    cuda_iterative_options);
+            const auto download_start = Clock::now();
+            report.cudaPcgSeconds = std::chrono::duration<double>(download_start - pcg_start).count();
             PLAMATRIX_CHECK_CUDA(cudaMemcpy(solution_cpu.data(),
                                             state->solution->data(),
                                             static_cast<std::size_t>(matrix.rows()) * sizeof(Scalar),
                                             cudaMemcpyDeviceToHost));
+            report.cudaSolutionDownloadBytes = vector_bytes;
+            report.cudaDownloadSeconds = std::chrono::duration<double>(Clock::now() - download_start).count();
             copyReport(iterative_report, &report);
 #else
             throw std::runtime_error("CUDA Schur PCG requires PLAMATRIX_WITH_CUDA=ON");

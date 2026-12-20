@@ -22,7 +22,7 @@ namespace plamatrix::internal::candidates
             adapted.b = &b;
         }
         auto& storage = tensor::Access::storage(*task.a);
-        std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+        auto lock = storage.context->acquire();
         switch (task.a->device().type())
         {
         case kCPU: return cpu(adapted);

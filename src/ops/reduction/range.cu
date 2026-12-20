@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 
 #include "plamatrix/internal/core/error_check.h"
@@ -40,7 +41,7 @@ namespace plamatrix::internal::tensorops
 
     bool rangeCuda(const Tensor& input, double lower, double upper)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(input.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         auto& context = *tensor::Access::storage(input).context->execution;
         const auto stream = cuda::NativeAccess::stream(context);
         auto flag = empty({}, input.options().dtype(kInt32));

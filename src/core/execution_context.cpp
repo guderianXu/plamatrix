@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include "plamatrix/internal/core/execution_context.h"
 
 #include "plamatrix/internal/core/error.h"
@@ -30,6 +31,7 @@ namespace plamatrix::internal
         struct ExecutionContext::State
         {
 #ifdef PLAMATRIX_WITH_CUDA
+            int cuda_device = -1;
             cudaStream_t cuda_stream = nullptr;
 #endif
 #ifdef PLAMATRIX_WITH_OPENCL
@@ -46,6 +48,7 @@ namespace plamatrix::internal
 #ifdef PLAMATRIX_WITH_CUDA
                 if (cuda_stream != nullptr)
                 {
+                    cuda::DeviceGuard guard(cuda_device, std::nothrow);
                     static_cast<void>(cudaStreamDestroy(cuda_stream));
                     cuda_stream = nullptr;
                 }
@@ -98,20 +101,14 @@ namespace plamatrix::internal
                                 device.backend,
                                 static_cast<int>(cuda_status));
                 }
-                const auto set_status = cudaSetDevice(static_cast<int>(device.index));
-                if (set_status != cudaSuccess)
-                {
-                    throw Error(ErrorCode::BackendFailure,
-                                "Failed to select CUDA device",
-                                device.backend,
-                                static_cast<int>(set_status));
-                }
+                cuda::DeviceGuard guard(static_cast<int>(device.index));
                 CapabilitySet capabilities;
                 capabilities.float32 = true;
                 capabilities.float64 = true;
                 capabilities.deviceMemory = true;
                 capabilities.asynchronousAllocation = true;
                 auto state = std::make_unique<State>();
+                state->cuda_device = static_cast<int>(device.index);
                 const auto stream_status = cudaStreamCreateWithFlags(&state->cuda_stream, cudaStreamNonBlocking);
                 if (stream_status != cudaSuccess)
                 {
@@ -221,6 +218,7 @@ namespace plamatrix::internal
             if (_device.backend == Backend::Cuda)
             {
 #ifdef PLAMATRIX_WITH_CUDA
+                cuda::DeviceGuard guard(static_cast<int>(_device.index));
                 const auto status = _state != nullptr && _state->cuda_stream != nullptr
                                         ? cudaStreamSynchronize(_state->cuda_stream)
                                         : cudaDeviceSynchronize();

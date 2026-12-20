@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <cstdlib>
 #include <string>
 
@@ -14,7 +15,7 @@ namespace plamatrix::internal::tensor
 #if CUDART_VERSION >= 11020
         const auto* disabled = std::getenv("PLAMATRIX_TENSOR_DISABLE_CUDA_POOL");
         if (disabled && std::string(disabled) == "1") return;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         int supported = 0;
         PLAMATRIX_CHECK_CUDA(cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, _device));
         if (!supported) return;
@@ -52,7 +53,7 @@ namespace plamatrix::internal::tensor
         if (!_pool) return;
         try
         {
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
             _execution.synchronize();
             _cache.reset();
             _execution.synchronize();
@@ -74,15 +75,20 @@ namespace plamatrix::internal::tensor
     void* CudaPool::allocate(std::size_t bytes)
     {
 #if CUDART_VERSION >= 11020
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         if (_cache)
-            if (auto* pointer = _cache->take(bytes)) return pointer;
+            if (auto* pointer = _cache->take(bytes))
+            {
+                ++_hits;
+                return pointer;
+            }
         void* pointer = nullptr;
         const auto stream = cuda::NativeAccess::stream(_execution);
         auto result = cudaMallocFromPoolAsync(&pointer, bytes, _pool, stream);
         if (result == cudaErrorMemoryAllocation && cachedBytes() != 0)
         {
             static_cast<void>(cudaGetLastError());
+            ++_retries;
             trim();
             result = cudaMallocFromPoolAsync(&pointer, bytes, _pool, stream);
         }
@@ -109,7 +115,7 @@ namespace plamatrix::internal::tensor
 #if CUDART_VERSION >= 11020
         try
         {
-            PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+            ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
             if (_cache)
             {
                 try
@@ -127,7 +133,7 @@ namespace plamatrix::internal::tensor
 
     void CudaPool::read(void* target, const void* source, std::size_t bytes)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToHost,
             cuda::NativeAccess::stream(_execution)));
         _execution.synchronize();
@@ -135,7 +141,7 @@ namespace plamatrix::internal::tensor
 
     void CudaPool::write(void* target, const void* source, std::size_t bytes)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(target, source, bytes, cudaMemcpyHostToDevice,
             cuda::NativeAccess::stream(_execution)));
         _execution.synchronize();
@@ -143,7 +149,7 @@ namespace plamatrix::internal::tensor
 
     void CudaPool::copy(void* target, const void* source, std::size_t bytes)
     {
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToDevice,
             cuda::NativeAccess::stream(_execution)));
         _execution.synchronize();
@@ -153,11 +159,12 @@ namespace plamatrix::internal::tensor
     {
 #if CUDART_VERSION >= 11020
         if (!_pool) return;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(_device));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         _execution.synchronize();
         if (_cache) _cache->clear();
         _execution.synchronize();
         PLAMATRIX_CHECK_CUDA(cudaMemPoolTrimTo(_pool, 0));
+        ++_trims;
 #endif
     }
 
@@ -168,6 +175,11 @@ namespace plamatrix::internal::tensor
         if (_pool) PLAMATRIX_CHECK_CUDA(cudaMemPoolGetAttribute(_pool, cudaMemPoolAttrReservedMemCurrent, &bytes));
 #endif
         return bytes;
+    }
+
+    std::uint64_t CudaPool::evictions() const noexcept
+    {
+        return _cache ? _cache->evictions() : 0;
     }
 
     std::size_t CudaPool::cachedBytes() const noexcept

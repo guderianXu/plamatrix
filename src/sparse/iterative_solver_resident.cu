@@ -2,7 +2,11 @@
 
 #include <cmath>
 #include <limits>
-#include <memory>
+#include <exception>
+#include <type_traits>
+#include "plamatrix/internal/cuda/handles.h"
+#include "plamatrix/internal/cuda/device_guard.h"
+#include "plamatrix/internal/cuda/native.h"
 
 #include "plamatrix/internal/core/allocator.h"
 #include "plamatrix/internal/core/error_check.h"
@@ -23,7 +27,7 @@ __global__ void residentSpmv(Index rows,
                              const Scalar* x,
                              Scalar* y)
 {
-    const Index row = static_cast<Index>(blockIdx.x * blockDim.x + threadIdx.x);
+    const Index row = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (row >= rows)
     {
         return;
@@ -39,90 +43,105 @@ __global__ void residentSpmv(Index rows,
 template <typename Scalar>
 __global__ void residentResidual(Index size, const Scalar* rhs, const Scalar* ax, Scalar* residual)
 {
-    const Index index = static_cast<Index>(blockIdx.x * blockDim.x + threadIdx.x);
+    const Index index = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (index < size)
     {
         residual[index] = rhs[index] - ax[index];
     }
 }
 
+constexpr int kCheckInterval = 8;
+
+enum class Stop : int { Running, Converged, InvalidResidual, InvalidRho, InvalidCurvature };
+
+template <typename Scalar> struct PcgState
+{
+    Scalar dot, alpha, beta;
+    double rho;
+    double history[kCheckInterval];
+    int iterations;
+    Stop stop;
+};
+
 template <typename Scalar>
-__global__ void residentUpdate(Index size, Scalar alpha, const Scalar* direction,
+__global__ void residentUpdate(Index size, const PcgState<Scalar>* state, const Scalar* direction,
                                const Scalar* matrix_direction, Scalar* solution, Scalar* residual)
 {
-    const Index index = static_cast<Index>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (index < size)
+    const Index index = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index < size && state->stop == Stop::Running)
     {
-        solution[index] += alpha * direction[index];
-        residual[index] -= alpha * matrix_direction[index];
+        solution[index] += state->alpha * direction[index];
+        residual[index] -= state->alpha * matrix_direction[index];
     }
 }
 
 template <typename Scalar>
-__global__ void residentJacobi(Index rows,
-                               const Index* row_offsets,
-                               const Index* columns,
-                               const Scalar* values,
-                               const Scalar* residual,
-                               Scalar* transformed)
+__global__ void extractDiagonal(Index rows, const Index* offsets, const Index* columns,
+                                 const Scalar* values, Scalar* diagonal)
 {
-    const Index row = static_cast<Index>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (row >= rows)
+    const Index row = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (row >= rows) return;
+    Scalar sum = 0;
+    for (Index i = offsets[row]; i < offsets[row + 1]; ++i)
+        if (columns[i] == row) sum += values[i];
+    diagonal[row] = sum;
+}
+
+template <typename Scalar>
+__global__ void residentJacobi(Index size, const Scalar* diagonal, const Scalar* residual, Scalar* transformed)
+{
+    const Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < size) transformed[i] = diagonal[i] != Scalar(0) ? residual[i] / diagonal[i] : Scalar(0);
+}
+
+template <typename Scalar>
+__global__ void setRho(PcgState<Scalar>* state, bool initial)
+{
+    if (state->stop != Stop::Running) return;
+    const double rho = state->dot;
+    if (!isfinite(rho) || rho <= 0.0)
     {
+        state->stop = Stop::InvalidRho;
         return;
     }
-    Scalar diagonal = Scalar(0);
-    for (Index position = row_offsets[row]; position < row_offsets[row + 1]; ++position)
-    {
-        if (columns[position] == row)
-        {
-            diagonal += values[position];
-        }
-    }
-    transformed[row] = diagonal != Scalar(0) ? residual[row] / diagonal : Scalar(0);
+    state->beta = initial ? Scalar(0) : static_cast<Scalar>(rho / state->rho);
+    if (!isfinite(state->beta)) state->stop = Stop::InvalidRho;
+    state->rho = rho;
 }
 
 template <typename Scalar>
-__global__ void residentDirection(Index size, Scalar beta, const Scalar* transformed, Scalar* direction)
+__global__ void setAlpha(PcgState<Scalar>* state)
 {
-    const Index index = static_cast<Index>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (index < size)
+    if (state->stop != Stop::Running) return;
+    const double denominator = state->dot;
+    if (!isfinite(denominator) || denominator <= 0.0)
     {
-        direction[index] = transformed[index] + beta * direction[index];
+        state->stop = Stop::InvalidCurvature;
+        return;
     }
+    state->alpha = static_cast<Scalar>(state->rho / denominator);
+    if (!isfinite(state->alpha)) state->stop = Stop::InvalidCurvature;
 }
 
-template <typename Scalar> struct CublasTraits;
-
-template <> struct CublasTraits<float>
+template <typename Scalar>
+__global__ void recordStep(PcgState<Scalar>* state, int slot, double tolerance)
 {
-    static void copy(cublasHandle_t handle, int size, const float* source, float* destination)
-    {
-        PLAMATRIX_CHECK_CUBLAS(cublasScopy(handle, size, source, 1, destination, 1));
-    }
+    if (state->stop != Stop::Running) return;
+    const double norm = sqrt(static_cast<double>(state->dot));
+    state->history[slot] = norm;
+    ++state->iterations;
+    if (!isfinite(norm)) state->stop = Stop::InvalidResidual;
+    else if (norm <= tolerance) state->stop = Stop::Converged;
+}
 
-    static float dot(cublasHandle_t handle, int size, const float* left, const float* right)
-    {
-        float result = 0.0F;
-        PLAMATRIX_CHECK_CUBLAS(cublasSdot(handle, size, left, 1, right, 1, &result));
-        return result;
-    }
-};
-
-template <> struct CublasTraits<double>
+template <typename Scalar>
+__global__ void residentDirection(Index size, const PcgState<Scalar>* state,
+                                  const Scalar* transformed, Scalar* direction)
 {
-    static void copy(cublasHandle_t handle, int size, const double* source, double* destination)
-    {
-        PLAMATRIX_CHECK_CUBLAS(cublasDcopy(handle, size, source, 1, destination, 1));
-    }
-
-    static double dot(cublasHandle_t handle, int size, const double* left, const double* right)
-    {
-        double result = 0.0;
-        PLAMATRIX_CHECK_CUBLAS(cublasDdot(handle, size, left, 1, right, 1, &result));
-        return result;
-    }
-};
+    const Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < size && state->stop == Stop::Running)
+        direction[i] = transformed[i] + state->beta * direction[i];
+}
 
 template <typename Scalar> class DeviceBuffer
 {
@@ -146,32 +165,6 @@ public:
 private:
     std::size_t _count;
     Scalar* _data;
-};
-
-class CublasHandleGuard
-{
-public:
-    CublasHandleGuard()
-    {
-        PLAMATRIX_CHECK_CUBLAS(cublasCreate(&_handle));
-        PLAMATRIX_CHECK_CUBLAS(cublasSetPointerMode(_handle, CUBLAS_POINTER_MODE_HOST));
-    }
-
-    ~CublasHandleGuard() noexcept
-    {
-        if (_handle != nullptr)
-        {
-            static_cast<void>(cublasDestroy(_handle));
-        }
-    }
-
-    CublasHandleGuard(const CublasHandleGuard&) = delete;
-    CublasHandleGuard& operator=(const CublasHandleGuard&) = delete;
-
-    cublasHandle_t get() const noexcept { return _handle; }
-
-private:
-    cublasHandle_t _handle = nullptr;
 };
 
 inline int residentGrid(Index size)
@@ -221,129 +214,132 @@ IterativeSolverReport solveResidentPcgCuda(const ResidentCsrMatrix<Scalar>& matr
             return report;
         }
 
-        DeviceBuffer<Scalar> residual(static_cast<std::size_t>(size));
-        DeviceBuffer<Scalar> direction(static_cast<std::size_t>(size));
-        DeviceBuffer<Scalar> transformed(static_cast<std::size_t>(size));
-        DeviceBuffer<Scalar> matrix_direction(static_cast<std::size_t>(size));
-        CublasHandleGuard handle_guard;
-        const auto handle = handle_guard.get();
-
+        cuda::DeviceGuard guard(static_cast<int>(context.device().index));
+        const auto stream = cuda::NativeAccess::stream(context);
+        cuda::Handles lease(cuda::BlasMode::Device);
+        const auto handle = lease.blas(stream);
+        const auto n = static_cast<int>(size);
         const int grid = residentGrid(size);
-        residentSpmv<<<grid, kResidentBlockSize>>>(size,
-                                                    matrix.rowOffsets(),
-                                                    matrix.colIndices(),
-                                                    matrix.values(),
-                                                    solution.data(),
-                                                    matrix_direction.data());
-        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-        residentResidual<<<grid, kResidentBlockSize>>>(size, rhs.data(), matrix_direction.data(), residual.data());
-        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-        const int blas_size = static_cast<int>(size);
-        const double initial_squared = static_cast<double>(CublasTraits<Scalar>::dot(
-            handle, blas_size, residual.data(), residual.data()));
-        report.initialResidual = std::sqrt(initial_squared);
-        report.finalResidual = report.initialResidual;
-        if (options.recordResidualHistory)
+        DeviceBuffer<Scalar> residual(size), direction(size), matrix_direction(size);
+        DeviceBuffer<Scalar> diagonal(options.useJacobiPreconditioner ? size : 0);
+        DeviceBuffer<Scalar> transformed(options.useJacobiPreconditioner ? size : 0);
+        DeviceBuffer<PcgState<Scalar>> control(1);
+        auto* state = control.data();
+        PcgState<Scalar> host{};
+        // On failure the allocator must not recycle work buffers still used by this stream.
+        struct Drain
         {
-            report.residualHistory.push_back(report.initialResidual);
-        }
-        const double tolerance = std::max(options.absoluteTolerance,
-                                          options.relativeTolerance * report.initialResidual);
-        if (report.finalResidual <= tolerance)
+            cudaStream_t stream;
+            int exceptions = std::uncaught_exceptions();
+            ~Drain() noexcept
+            {
+                if (std::uncaught_exceptions() > exceptions) static_cast<void>(cudaStreamSynchronize(stream));
+            }
+        } drain{stream};
+
+        const auto dot = [&](const Scalar* left, const Scalar* right)
+        {
+            if constexpr (std::is_same_v<Scalar, float>)
+                PLAMATRIX_CHECK_CUBLAS(cublasSdot(handle, n, left, 1, right, 1, &state->dot));
+            else
+                PLAMATRIX_CHECK_CUBLAS(cublasDdot(handle, n, left, 1, right, 1, &state->dot));
+        };
+        const auto multiply = [&](const Scalar* x)
+        {
+            residentSpmv<<<grid, kResidentBlockSize, 0, stream>>>(
+                size, matrix.rowOffsets(), matrix.colIndices(), matrix.values(), x, matrix_direction.data());
+            PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+        };
+        const auto readState = [&]
+        {
+            PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(&host, state, sizeof(host), cudaMemcpyDeviceToHost, stream));
+            PLAMATRIX_CHECK_CUDA(cudaStreamSynchronize(stream));
+            ++report.diagnostics.commandSubmissions;
+        };
+        report.diagnostics.deterministic = options.deterministic;
+        PLAMATRIX_CHECK_CUDA(cudaMemsetAsync(state, 0, sizeof(host), stream));
+        multiply(solution.data());
+        residentResidual<<<grid, kResidentBlockSize, 0, stream>>>(
+            size, rhs.data(), matrix_direction.data(), residual.data());
+        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+        dot(residual.data(), residual.data());
+        readState();
+        report.initialResidual = std::sqrt(static_cast<double>(host.dot));
+        if (!std::isfinite(report.initialResidual))
+            throw Error(ErrorCode::NumericalFailure, "Resident PCG has a nonfinite initial residual", context.backend());
+        report.finalResidual = report.initialResidual;
+        if (options.recordResidualHistory) report.residualHistory.push_back(report.initialResidual);
+        const double tolerance = std::max(options.absoluteTolerance, options.relativeTolerance * report.initialResidual);
+        if (report.initialResidual <= tolerance)
         {
             report.converged = true;
             return report;
         }
 
-        if (options.useJacobiPreconditioner)
+        // Without Jacobi, the previous residual dot product is already rho.
+        const auto* z = options.useJacobiPreconditioner ? transformed.data() : residual.data();
+        while (report.iterations < options.maxIterations)
         {
-            residentJacobi<<<grid, kResidentBlockSize>>>(size,
-                                                          matrix.rowOffsets(),
-                                                          matrix.colIndices(),
-                                                          matrix.values(),
-                                                          residual.data(),
-                                                          transformed.data());
-        }
-        else
-        {
-            CublasTraits<Scalar>::copy(handle, blas_size, residual.data(), transformed.data());
-        }
-        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-        CublasTraits<Scalar>::copy(handle, blas_size, transformed.data(), direction.data());
-        double rho = static_cast<double>(CublasTraits<Scalar>::dot(
-            handle, blas_size, residual.data(), transformed.data()));
-        if (!std::isfinite(rho) || rho <= 0.0)
-        {
-            throw Error(ErrorCode::NumericalFailure,
-                        "Resident PCG preconditioned residual is not positive",
-                        context.backend());
-        }
-
-        for (int iteration = 0; iteration < options.maxIterations; ++iteration)
-        {
-            if (options.cancellation != nullptr && options.cancellation->isCancellationRequested())
-            {
+            if (options.cancellation && options.cancellation->isCancellationRequested())
                 throw Error(ErrorCode::InvalidState, "Resident PCG was cancelled", context.backend());
-            }
-            residentSpmv<<<grid, kResidentBlockSize>>>(size,
-                                                        matrix.rowOffsets(),
-                                                        matrix.colIndices(),
-                                                        matrix.values(),
-                                                        direction.data(),
-                                                        matrix_direction.data());
-            PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-            const double denominator = static_cast<double>(CublasTraits<Scalar>::dot(
-                handle, blas_size, direction.data(), matrix_direction.data()));
-            if (!std::isfinite(denominator) || denominator <= 0.0)
+            // A one-step first batch avoids speculative work for diagonal systems.
+            const int interval = options.cancellation || !report.iterations ? 1 : kCheckInterval;
+            const int count = std::min(interval, options.maxIterations - report.iterations);
+            for (int slot = 0; slot < count; ++slot)
             {
-                throw Error(ErrorCode::NumericalFailure,
-                            "Resident PCG matrix is not numerically SPD",
-                            context.backend());
+                const bool first = report.iterations == 0 && slot == 0;
+                if (options.useJacobiPreconditioner)
+                {
+                    if (first)
+                    {
+                        extractDiagonal<<<grid, kResidentBlockSize, 0, stream>>>(
+                            size, matrix.rowOffsets(), matrix.colIndices(), matrix.values(), diagonal.data());
+                        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                    }
+                    residentJacobi<<<grid, kResidentBlockSize, 0, stream>>>(
+                        size, diagonal.data(), residual.data(), transformed.data());
+                    PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                    dot(residual.data(), z);
+                }
+                setRho<<<1, 1, 0, stream>>>(state, first);
+                PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                if (first)
+                    PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(direction.data(), z, size * sizeof(Scalar),
+                                                        cudaMemcpyDeviceToDevice, stream));
+                else
+                {
+                    residentDirection<<<grid, kResidentBlockSize, 0, stream>>>(size, state, z, direction.data());
+                    PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                }
+                multiply(direction.data());
+                dot(direction.data(), matrix_direction.data());
+                setAlpha<<<1, 1, 0, stream>>>(state);
+                PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                residentUpdate<<<grid, kResidentBlockSize, 0, stream>>>(
+                    size, state, direction.data(), matrix_direction.data(), solution.data(), residual.data());
+                PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                dot(residual.data(), residual.data());
+                recordStep<<<1, 1, 0, stream>>>(state, slot, tolerance);
+                PLAMATRIX_CHECK_CUDA(cudaGetLastError());
             }
-            const Scalar alpha = static_cast<Scalar>(rho / denominator);
-            residentUpdate<<<grid, kResidentBlockSize>>>(size,
-                                                          alpha,
-                                                          direction.data(),
-                                                          matrix_direction.data(),
-                                                          solution.data(),
-                                                          residual.data());
-            PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-            report.iterations = iteration + 1;
-            const double residual_squared = static_cast<double>(CublasTraits<Scalar>::dot(
-                handle, blas_size, residual.data(), residual.data()));
-            report.finalResidual = std::sqrt(residual_squared);
+            readState();
+            if (host.stop == Stop::InvalidRho)
+                throw Error(ErrorCode::NumericalFailure, "Resident PCG preconditioned residual is not positive", context.backend());
+            if (host.stop == Stop::InvalidCurvature)
+                throw Error(ErrorCode::NumericalFailure, "Resident PCG matrix is not numerically SPD", context.backend());
+            if (host.stop == Stop::InvalidResidual)
+                throw Error(ErrorCode::NumericalFailure, "Resident PCG residual is not finite", context.backend());
+            const int completed = host.iterations - report.iterations;
             if (options.recordResidualHistory)
-            {
-                report.residualHistory.push_back(report.finalResidual);
-            }
-            ++report.diagnostics.commandSubmissions;
-            if (report.finalResidual <= tolerance)
+                report.residualHistory.insert(report.residualHistory.end(), host.history, host.history + completed);
+            report.iterations = host.iterations;
+            report.finalResidual = host.history[completed - 1];
+            if (host.stop == Stop::Converged)
             {
                 report.converged = true;
                 break;
             }
-            if (options.useJacobiPreconditioner)
-            {
-                residentJacobi<<<grid, kResidentBlockSize>>>(size,
-                                                              matrix.rowOffsets(),
-                                                              matrix.colIndices(),
-                                                              matrix.values(),
-                                                              residual.data(),
-                                                              transformed.data());
-                PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-            }
-            else
-            {
-                CublasTraits<Scalar>::copy(handle, blas_size, residual.data(), transformed.data());
-            }
-            const double next_rho = static_cast<double>(CublasTraits<Scalar>::dot(
-                handle, blas_size, residual.data(), transformed.data()));
-            const Scalar beta = static_cast<Scalar>(next_rho / rho);
-            residentDirection<<<grid, kResidentBlockSize>>>(size, beta, transformed.data(), direction.data());
-            PLAMATRIX_CHECK_CUDA(cudaGetLastError());
-            rho = next_rho;
         }
-        report.diagnostics.deterministic = options.deterministic;
         if (!report.converged && options.requireConvergence)
         {
             throw Error(ErrorCode::NumericalFailure, "Resident PCG did not converge", context.backend());

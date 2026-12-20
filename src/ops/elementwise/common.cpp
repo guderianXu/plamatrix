@@ -87,7 +87,7 @@ namespace plamatrix::internal::tensorops
     {
         if (t.parameters.count == 0) return;
         auto& storage = tensor::Access::storage(t.out);
-        std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+        auto lock = storage.context->acquire();
         if (t.parameters.kind == Kind::Matmul && blas(t)) return;
         switch (t.out.device().type())
         {

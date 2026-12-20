@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/handles.h"
 #include <sstream>
 #include <stdexcept>
 #include <limits>
@@ -14,26 +15,6 @@ namespace plamatrix::internal
 
 namespace
 {
-
-/// Lazily initialized cuSOLVER handle
-cusolverDnHandle_t getCusolverHandle()
-{
-    static thread_local cusolverDnHandle_t handle = nullptr;
-    static thread_local int handle_device = -1;
-    int current_device = 0;
-    PLAMATRIX_CHECK_CUDA(cudaGetDevice(&current_device));
-    if (handle != nullptr && handle_device != current_device)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDestroy(handle));
-        handle = nullptr;
-    }
-    if (handle == nullptr)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(cusolverDnCreate(&handle));
-        handle_device = current_device;
-    }
-    return handle;
-}
 
 int checkedCusolverInt(Index value, const char* name)
 {
@@ -74,7 +55,8 @@ DenseStorage<Scalar, Device::GPU> solveGpuImpl(const DenseStorage<Scalar, Device
         throw std::runtime_error(oss.str());
     }
 
-    cusolverDnHandle_t handle = getCusolverHandle();
+    cuda::Handles lease;
+    const auto handle = lease.solver();
 
     int n_int     = checkedCusolverInt(n, "Solve n");
     int nrhs_int  = checkedCusolverInt(nrhs, "Solve nrhs");

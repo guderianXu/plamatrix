@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 #include <plamatrix/tensor.h>
+#include <plamatrix/linalg.h>
+#include <plamatrix/internal/cuda/device_guard.h>
 #include <plamatrix/internal/tensor/storage.h>
 #ifdef PLAMATRIX_WITH_CUDA
 #include <plamatrix/internal/tensor/cuda_pool.h>
@@ -15,6 +17,126 @@
 namespace
 {
     namespace pm = plamatrix;
+
+    TEST(TensorCudaPool, StatisticsRejectOtherDevices)
+    {
+        EXPECT_THROW(pm::cudaMemoryStats(pm::kCPU), std::invalid_argument);
+        EXPECT_THROW(pm::trimCudaMemory(pm::kCPU), std::invalid_argument);
+    }
+
+#ifdef PLAMATRIX_WITH_CUDA
+    TEST(TensorCudaPool, StatisticsTrackLiveViewsReuseAndTrim)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kInt64)) GTEST_SKIP();
+        const auto opts = pm::TensorOptions().device(pm::kCUDA).dtype(pm::kInt64);
+        pm::trimCudaMemory();
+        const auto before = pm::cudaMemoryStats();
+        constexpr std::uint64_t bytes = 2048 * sizeof(pm::Index);
+        {
+            auto view = pm::empty({2048}, opts).narrow(0, 1, 7);
+            const auto active = pm::cudaMemoryStats();
+            EXPECT_EQ(active.activeBytes, before.activeBytes + bytes);
+            EXPECT_GE(active.peakActiveBytes, active.activeBytes);
+            EXPECT_EQ(active.allocations, before.allocations + 1);
+            pm::trimCudaMemory();
+            view.fill_(17);
+            EXPECT_EQ(view.cpu().data_ptr<pm::Index>()[2], 17);
+        }
+        const auto released = pm::cudaMemoryStats();
+        EXPECT_EQ(released.activeBytes, before.activeBytes);
+        { auto again = pm::empty({2048}, opts); }
+        const auto reused = pm::cudaMemoryStats();
+        if (released.cachedBytes >= bytes) EXPECT_GT(reused.cacheHits, released.cacheHits);
+        EXPECT_GE(reused.cacheHitRate(), 0);
+        EXPECT_LE(reused.cacheHitRate(), 1);
+        pm::trimCudaMemory();
+        const auto after = pm::cudaMemoryStats();
+        EXPECT_EQ(after.activeBytes, before.activeBytes);
+        EXPECT_EQ(after.cachedBytes, 0u);
+        if (after.poolEnabled) EXPECT_GT(after.trims, before.trims);
+        if (reused.cachedBytes) EXPECT_GT(after.evictions, reused.evictions);
+    }
+
+    TEST(TensorCudaPool, ShortLivedWorkersReleaseStorageAndHandles)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kFloat32)) GTEST_SKIP();
+        const auto opts = pm::TensorOptions().device(pm::kCUDA).dtype(pm::kFloat32);
+        const auto baseline = pm::cudaMemoryStats();
+        for (int round = 0; round < 3; ++round)
+        {
+            std::atomic<int> failures{0};
+            std::vector<std::thread> workers;
+            for (int worker = 0; worker < 4; ++worker)
+                workers.emplace_back([&, worker]
+                {
+                    try
+                    {
+                        for (int i = 0; i < 12; ++i)
+                        {
+                            const int n = 128 + ((worker + i) % 4) * 17;
+                            auto image = pm::full({n, n + 3}, 2.0, opts);
+                            auto reduced = image.matmul(pm::ones({n + 3, 1}, opts));
+                            if (reduced.max().item<float>() != 2 * (n + 3)) ++failures;
+                        }
+                        auto a = pm::zeros({65, 65}, opts);
+                        EXPECT_THROW(pm::linalg::solve_ex(a, pm::ones({65}, opts), true, true), std::runtime_error);
+                        if (a.matmul(a).sum().item<float>() != 0) ++failures;
+                    }
+                    catch (...) { ++failures; }
+                });
+            for (auto& thread : workers) thread.join();
+            EXPECT_EQ(failures.load(), 0);
+            const auto stats = pm::cudaMemoryStats();
+            EXPECT_EQ(stats.activeBytes, baseline.activeBytes);
+            EXPECT_LE(stats.cachedBytes, pm::internal::tensor::CudaPool::MAX_CACHED_BYTES);
+            EXPECT_GE(stats.lockWaitNanoseconds, baseline.lockWaitNanoseconds);
+            RecordProperty("active_bytes", std::to_string(stats.activeBytes));
+            RecordProperty("cached_bytes", std::to_string(stats.cachedBytes));
+            RecordProperty("peak_active_bytes", std::to_string(stats.peakActiveBytes));
+            RecordProperty("contentions", std::to_string(stats.lockContentions - baseline.lockContentions));
+            RecordProperty("wait_ns", std::to_string(stats.lockWaitNanoseconds - baseline.lockWaitNanoseconds));
+            RecordProperty("cache_hits", std::to_string(stats.cacheHits - baseline.cacheHits));
+            RecordProperty("allocations", std::to_string(stats.allocations - baseline.allocations));
+        }
+    }
+
+    TEST(TensorCudaPool, RestoresDeviceOnSuccessAndFailure)
+    {
+        int count = 0;
+        if (cudaGetDeviceCount(&count) != cudaSuccess || !count) GTEST_SKIP();
+        int original = -1;
+        ASSERT_EQ(cudaGetDevice(&original), cudaSuccess);
+        const auto device = pm::Device(pm::kCUDA, count > 1 ? (original + 1) % count : original);
+        const auto opts = pm::TensorOptions().device(device).dtype(pm::kFloat32);
+        auto zeros = pm::zeros({9, 9}, opts);
+        EXPECT_EQ(zeros.matmul(zeros).sum().item<float>(), 0);
+        int current = -1;
+        ASSERT_EQ(cudaGetDevice(&current), cudaSuccess);
+        EXPECT_EQ(current, original);
+        EXPECT_THROW(pm::linalg::solve_ex(zeros, pm::ones({9}, opts), true, true), std::runtime_error);
+        ASSERT_EQ(cudaGetDevice(&current), cudaSuccess);
+        EXPECT_EQ(current, original);
+        EXPECT_THROW(pm::internal::cuda::DeviceGuard(count + 1), std::runtime_error);
+        static_cast<void>(cudaGetLastError());
+        ASSERT_EQ(cudaGetDevice(&current), cudaSuccess);
+        EXPECT_EQ(current, original);
+    }
+
+    TEST(TensorCudaPool, AlternatingDevicesHaveIndependentStatistics)
+    {
+        int count = 0;
+        if (cudaGetDeviceCount(&count) != cudaSuccess || count < 2) GTEST_SKIP() << "Requires two CUDA devices";
+        const pm::Device first(pm::kCUDA, 0), second(pm::kCUDA, 1);
+        const auto before = pm::cudaMemoryStats(second);
+        for (const auto device : {first, second, first, second})
+        {
+            const auto x = pm::ones({33, 33}, pm::TensorOptions().device(device).dtype(pm::kFloat32));
+            EXPECT_EQ(x.matmul(x).max().item<float>(), 33);
+            if (device == first) EXPECT_EQ(pm::cudaMemoryStats(second).activeBytes, before.activeBytes);
+        }
+        EXPECT_EQ(pm::cudaMemoryStats(second).activeBytes, before.activeBytes);
+    }
+#endif
 
     TEST(TensorCudaPool, PrivatePoolTrimPreservesLiveViewsAndDefaultDevicePool)
     {

@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -89,8 +90,8 @@ namespace plamatrix::internal::tensorops
     void checkIndicesCuda(const Tensor& index, Index limit)
     {
         auto& context = *tensor::Access::storage(index).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(index.device().index()));
+        auto lock = context.acquire();
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(index.device().index());
         const auto dense = index.contiguous();
         const auto stream = cuda::NativeAccess::stream(*context.execution);
         auto* status = tensor::indexStatusMapped(context);
@@ -156,8 +157,8 @@ namespace plamatrix::internal::tensorops
         if (disabled) return false;
 
         auto& owner = *tensor::Access::storage(destination).context;
-        std::lock_guard<std::recursive_mutex> lock(owner.mutex);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(destination.device().index()));
+        auto lock = owner.acquire();
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(destination.device().index());
         const bool direct = directScatter(destination, index, source);
         const bool dense = direct && scatter_detail::denseRows(source, index, destination, axis);
         Tensor owned_result;

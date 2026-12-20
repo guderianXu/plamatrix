@@ -260,6 +260,31 @@ check_errors=true 会检查 info 并在失败时抛出 runtime_error，false 保
   部分广播按独立系统处理。即使右端有零列，仍进行分解以返回奇异状态。
 - 求解使用私有副本，保留传入的 A 和 B。不同后端的浮点消元顺序可能不同，请用残差评估解的精度。
 
+## CUDA 内存与并发统计
+
+```cpp
+const plamatrix::Device device(plamatrix::kCUDA, 0);
+auto stats = plamatrix::cudaMemoryStats(device);
+const double hit_rate = stats.cacheHitRate();
+plamatrix::trimCudaMemory(device);
+```
+
+两个接口都要求具体的 CUDA 设备，省略参数时使用 0 号卡。统计按 Tensor 设备上下文累计，
+在上下文锁内取得一致快照。首次创建池前 `poolEnabled` 为 false。无 CUDA 时调用会报告后端不可用。
+
+- `activeBytes` 和 `peakActiveBytes` 是存活的自有存储字节及历史峰值，包含对齐填充。
+  视图共享存储只计一次，借用内存、算子临时工作区和外部 CUDA 分配不计入。
+- `cachedBytes` 是可复用缓存保留的块大小总和，部分块可能仍在等待事件。
+  `reservedBytes` 是 CUDA 私有池保留的页，包含部分活动和缓存空间，三项不能相加。
+- `allocations` 记录成功的非空自有分配请求，`cacheHits` 记录直接复用缓存块的次数。
+  `cacheHitRate()` 在无请求时返回 0。`evictions` 统计移出缓存的块，包括手动清理。
+  `trims` 记录执行的池清理，`retries` 统计分配失败后清理并重试的次数。
+- `lockContentions` 和 `lockWaitNanoseconds` 只记录存储与算子争用 Tensor 上下文锁的次数和累计等待时间。
+  读取统计本身不会增加计数。多线程等待允许重叠，累计时间可能大于墙钟时间。
+
+`trimCudaMemory` 等待上下文工作完成、清理缓存并请求驱动释放空闲页，保留活动存储和历史统计。
+诊断显存增长时建议对比多个循环结束时的活动量和缓存量，再在批次边界按需清理。
+
 ## 后端、构建和验证
 
 CPU、CUDA、OpenCL 与 Vulkan 均有设备实现；Float64 适用于启用且支持该精度的 CPU/CUDA/OpenCL，

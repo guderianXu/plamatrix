@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -24,21 +25,8 @@ namespace plamatrix::internal::candidates
             return std::shared_ptr<IndexingWorkspace>(new IndexingWorkspace,
                 [execution = std::move(execution)](IndexingWorkspace* workspace) noexcept
                 {
-                    int previous_device = -1;
-                    try
-                    {
-                        PLAMATRIX_CHECK_CUDA(cudaGetDevice(&previous_device));
-                        const auto device = static_cast<int>(execution->device().index);
-                        PLAMATRIX_CHECK_CUDA(cudaSetDevice(device));
-                        delete workspace;
-                        workspace = nullptr;
-                        if (previous_device != device) PLAMATRIX_CHECK_CUDA(cudaSetDevice(previous_device));
-                    }
-                    catch (...)
-                    {
-                        // Runtime teardown/device failure must not escape a shared_ptr deleter.
-                        delete workspace;
-                    }
+                    cuda::DeviceGuard guard(static_cast<int>(execution->device().index), std::nothrow);
+                    delete workspace;
                 });
         }
 
@@ -151,7 +139,7 @@ namespace plamatrix::internal::candidates
         if (disabled) return false;
         validate(Task{Operation::Compact, &mask, nullptr, &indices}, true);
         auto& context = *tensor::Access::storage(mask).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
+        auto lock = context.acquire();
         if (mask.numel() == 0)
         {
             count = 0;
@@ -159,7 +147,7 @@ namespace plamatrix::internal::candidates
         }
         auto* mapped = tensor::indexStatusMapped(context);
         if (!mapped) return false;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(mask.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(mask.device().index());
         // The mutex excludes index/cast status leases until CUB completes and CPU reads slot zero.
         // Count fits int32 by the numel guard; no aliasing a pair of int status objects as Index.
         executeCompact(mask, indices, mapped, false);

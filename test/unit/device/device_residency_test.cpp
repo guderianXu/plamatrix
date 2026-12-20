@@ -1,4 +1,6 @@
 #include <gtest/gtest.h>
+#include <cmath>
+#include <limits>
 
 #include "plamatrix/internal/core/error.h"
 #include "plamatrix/internal/core/execution_context.h"
@@ -251,6 +253,141 @@ namespace plamatrix::internal
     }
 
 #ifdef PLAMATRIX_WITH_CUDA
+    template <typename T>
+    void checkResidentPcgBatches(bool jacobi)
+    {
+        using Vector = Matrix<T, Dynamic, 1>;
+        constexpr int n = 97;
+        auto context = ExecutionContext::create({Backend::Cuda, 0});
+        SparseMatrix<T> matrix(n, n);
+        Vector b(n);
+        for (int i = 0; i < n; ++i)
+        {
+            matrix.insert(i, i) = T(2.25 + (i % 3) * 0.125);
+            if (i > 0) matrix.insert(i, i - 1) = -1;
+            if (i + 1 < n) matrix.insert(i, i + 1) = -1;
+            b(i) = T(1 + i % 7);
+        }
+        const auto a = ResidentCsrMatrix<T>::copyFrom(matrix, context);
+        const auto rhs = ResidentVector<T>::copyFrom(b, context);
+        SolveOptions opts;
+        opts.deterministic = true;
+        opts.recordResidualHistory = true;
+        opts.useJacobiPreconditioner = jacobi;
+        opts.relativeTolerance = sizeof(T) == 4 ? 1e-5 : 1e-11;
+        CancellationToken token;
+        for (int limit : {0, 1, 8, 9, 10, 100})
+        {
+            SCOPED_TRACE(limit);
+            opts.maxIterations = limit;
+            opts.cancellation = nullptr;
+            auto x = ResidentVector<T>::copyFrom(Vector::Zero(n), context);
+            const auto batch = pcg(a, rhs, x, opts, context);
+            auto reference = ResidentVector<T>::copyFrom(Vector::Zero(n), context);
+            opts.cancellation = &token;
+            const auto single = pcg(a, rhs, reference, opts, context);
+            ASSERT_EQ(batch.iterations, single.iterations);
+            EXPECT_EQ(batch.converged, single.converged);
+            EXPECT_EQ(batch.residualHistory, single.residualHistory);
+            ASSERT_EQ(batch.residualHistory.size(), static_cast<std::size_t>(batch.iterations + 1));
+            EXPECT_EQ(batch.residualHistory.back(), batch.finalResidual);
+            EXPECT_TRUE(batch.diagnostics.deterministic);
+            EXPECT_EQ(single.diagnostics.commandSubmissions, 1u + single.iterations);
+            if (limit == 100)
+            {
+                EXPECT_TRUE(batch.converged);
+                EXPECT_LT(batch.diagnostics.commandSubmissions, single.diagnostics.commandSubmissions);
+            }
+            else EXPECT_EQ(batch.iterations, limit);
+            const auto result = x.toHostVector();
+            const auto expected = reference.toHostVector();
+            double squared = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                ASSERT_EQ(result(i), expected(i));
+                double r = (2.25 + (i % 3) * 0.125) * result(i) - b(i);
+                if (i) r -= result(i - 1);
+                if (i + 1 < n) r -= result(i + 1);
+                squared += r * r;
+            }
+            const double tolerance = sizeof(T) == 4 ? 1e-4 : 1e-12;
+            EXPECT_NEAR(std::sqrt(squared), batch.finalResidual, tolerance);
+            if (batch.converged)
+                EXPECT_LE(std::sqrt(squared), batch.initialResidual * opts.relativeTolerance + tolerance);
+        }
+    }
+
+    TEST(ResidentCudaPcg, BatchesMatchEveryIterationAndTrueResidual)
+    {
+        int devices = 0;
+        if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) GTEST_SKIP();
+        for (bool jacobi : {true, false})
+        {
+#ifdef PLAMATRIX_USE_FLOAT
+            checkResidentPcgBatches<float>(jacobi);
+#endif
+#ifdef PLAMATRIX_USE_DOUBLE
+            checkResidentPcgBatches<double>(jacobi);
+#endif
+        }
+    }
+
+    TEST(ResidentCudaPcg, EarlyExitCancellationAndBreakdown)
+    {
+        int devices = 0;
+        if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) GTEST_SKIP();
+        auto context = ExecutionContext::create({Backend::Cuda, 0});
+        SparseMatrix<double> matrix(2, 2);
+        matrix.insert(0, 0) = 2;
+        matrix.insert(1, 1) = 4;
+        const auto a = ResidentCsrMatrix<double>::copyFrom(matrix, context);
+        const auto rhs = ResidentVector<double>::copyFrom(Vector2d(6, 8), context);
+        auto x = ResidentVector<double>::copyFrom(Vector2d::Zero(), context);
+        SolveOptions options;
+        options.recordResidualHistory = true;
+        options.requireConvergence = true;
+        options.maxIterations = 0;
+        EXPECT_THROW(pcg(a, rhs, x, options, context), Error);
+        options.maxIterations = 32;
+        CancellationToken token;
+        token.cancel();
+        options.cancellation = &token;
+        try
+        {
+            pcg(a, rhs, x, options, context);
+            FAIL() << "Cancellation was ignored";
+        }
+        catch (const Error& e) { EXPECT_EQ(e.code(), ErrorCode::InvalidState); }
+        EXPECT_EQ(x.toHostVector().squaredNorm(), 0);
+        options.cancellation = nullptr;
+        options.useJacobiPreconditioner = false;
+        auto report = pcg(a, rhs, x, options, context);
+        EXPECT_EQ(report.iterations, 2);
+        EXPECT_EQ(report.residualHistory.size(), 3u);
+        EXPECT_TRUE(x.toHostVector().isApprox(Vector2d(3, 2), 1e-12));
+        report = pcg(a, rhs, x, options, context);
+        EXPECT_EQ(report.iterations, 0);
+        EXPECT_EQ(report.residualHistory.size(), 1u);
+        SparseMatrix<double> negative(2, 2);
+        negative.insert(0, 0) = -1;
+        negative.insert(1, 1) = -1;
+        const auto bad = ResidentCsrMatrix<double>::copyFrom(negative, context);
+        for (bool jacobi : {false, true})
+        {
+            options.useJacobiPreconditioner = jacobi;
+            try
+            {
+                pcg(bad, rhs, x, options, context);
+                FAIL() << "Indefinite system was accepted";
+            }
+            catch (const Error& e) { EXPECT_EQ(e.code(), ErrorCode::NumericalFailure); }
+            EXPECT_TRUE(x.toHostVector().isApprox(Vector2d(3, 2), 1e-12));
+        }
+        const auto invalid = ResidentVector<double>::copyFrom(
+            Vector2d(std::numeric_limits<double>::quiet_NaN(), 1), context);
+        EXPECT_THROW(pcg(a, invalid, x, options, context), Error);
+    }
+
     TEST(ResidentCsrMatrix, EigenStyleInputsSolveThroughResidentCudaPcg)
     {
         int device_count = 0;

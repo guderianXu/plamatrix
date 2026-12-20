@@ -1,4 +1,8 @@
 if(PLAMATRIX_WITH_CUDA)
+    if(PLAMATRIX_USE_DOUBLE)
+        add_executable(plamatrix_resident_pcg_benchmark resident_pcg_benchmark.cpp)
+        target_link_libraries(plamatrix_resident_pcg_benchmark PRIVATE plamatrix)
+    endif()
     add_executable(plamatrix_benchmark
         main.cpp
         benchmark_cases.cpp

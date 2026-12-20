@@ -40,7 +40,7 @@ namespace plamatrix::v1
         // Keep row pitch and the logical origin of a two-dimensional ROI.
         const auto rows = input.dim() == 2 ? input : input.contiguous().view({1, input.numel()});
         auto& context = *internal::tensor::Access::storage(rows).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
+        auto lock = context.acquire();
 #ifdef PLAMATRIX_WITH_CUDA
         if (rows.is_cuda()) return internal::tensorops::rangeCuda(rows, lower, upper);
 #endif

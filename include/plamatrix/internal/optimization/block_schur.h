@@ -97,6 +97,15 @@ namespace plamatrix::internal
         std::string deviceName;
         std::string preconditionerName;
         std::string message;
+        /// CUDA reduced-system transfers and solve, excluding assembly and optional seed pass.
+        std::size_t cudaRhsUploadBytes = 0;
+        std::size_t cudaInverseUploadBytes = 0;
+        std::size_t cudaInitialGuessUploadBytes = 0;
+        std::size_t cudaSolutionDownloadBytes = 0;
+        double cudaRhsUploadSeconds = 0.0;
+        double cudaInverseUploadSeconds = 0.0;
+        double cudaPcgSeconds = 0.0;
+        double cudaDownloadSeconds = 0.0;
     };
 
     /// Reusable host-side structure for accelerated Schur CSR assembly.
@@ -187,6 +196,7 @@ namespace plamatrix::internal
         std::shared_ptr<void> _acceleratedState;
         std::shared_ptr<void> _mixedPrecisionState;
         std::shared_ptr<void> _deviceAssemblyState;
+        SchurComplementLinearBackend _assemblyBackend = SchurComplementLinearBackend::Cpu;
         std::shared_ptr<void> _vulkanAssemblyState;
         std::shared_ptr<void> _sparseDirectState;
         std::size_t _patternBuildCount = 0;

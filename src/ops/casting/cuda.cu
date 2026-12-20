@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <cmath>
 #include <type_traits>
 #include "casting.h"
@@ -61,7 +62,7 @@ namespace plamatrix::internal::casting
     void cuda(tensorops::Task& t)
     {
         auto& context = *tensor::Access::storage(t.out).context->execution;
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(t.out.device().index()));
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(t.out.device().index());
         const auto stream = internal::cuda::NativeAccess::stream(context);
         ReductionWorkspace overflow;
         const auto* metadata = tensorops::cudaMetadata(t, overflow, stream);

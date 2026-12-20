@@ -1,5 +1,7 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include "plamatrix/internal/tensor/storage.h"
 
+#include <algorithm>
 #include <cstring>
 #include <cstdlib>
 #include <limits>
@@ -61,7 +63,7 @@ namespace plamatrix::internal::tensor
     {
         const auto size = allocationBytes(dtype, count);
         if (borrowed || size == 0) return;
-        std::lock_guard<std::recursive_mutex> lock(this->context->mutex);
+        auto lock = this->context->acquire();
         if (this->context->execution->backend() == Backend::Cpu)
         {
             if (!this->context->cpu_pool) this->context->cpu_pool = std::make_shared<CpuPool>();
@@ -80,8 +82,14 @@ namespace plamatrix::internal::tensor
             if (this->context->cuda_pool->enabled())
             {
                 cuda_data = this->context->cuda_pool->allocate(size);
-                return;
             }
+            else
+                bytes = resident_detail::ResidentBuffer<std::uint8_t>(size, *this->context->execution);
+            auto& stats = this->context->stats;
+            ++stats.allocations;
+            stats.activeBytes += size;
+            stats.peakActiveBytes = std::max(stats.peakActiveBytes, stats.activeBytes);
+            return;
         }
 #endif
         bytes = resident_detail::ResidentBuffer<std::uint8_t>(size, *this->context->execution);
@@ -91,10 +99,12 @@ namespace plamatrix::internal::tensor
     {
         if (cpu_data) context->cpu_pool->release(cpu_data, cpu_bytes);
 #ifdef PLAMATRIX_WITH_CUDA
-        if (cuda_data)
+        if (!borrowed && count && context->execution->backend() == Backend::Cuda)
         {
-            std::lock_guard<std::recursive_mutex> lock(context->mutex);
-            context->cuda_pool->release(cuda_data, allocationBytes(dtype, count));
+            auto lock = context->acquire();
+            const auto size = allocationBytes(dtype, count);
+            context->stats.activeBytes -= size;
+            if (cuda_data) context->cuda_pool->release(cuda_data, size);
         }
 #endif
     }
@@ -108,7 +118,7 @@ namespace plamatrix::internal::tensor
     void Storage::download(void* destination) const
     {
         if (count == 0) return;
-        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto lock = context->acquire();
         context->host_download_bytes += byteCount(dtype, count);
         readStatus(destination, byteCount(dtype, count));
     }
@@ -116,7 +126,7 @@ namespace plamatrix::internal::tensor
     void Storage::upload(const void* source)
     {
         if (count == 0) return;
-        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto lock = context->acquire();
         if (borrowed || cpu_data) std::memcpy(pointer(), source, byteCount(dtype, count));
 #ifdef PLAMATRIX_WITH_CUDA
         else if (cuda_data) context->cuda_pool->write(cuda_data, source, byteCount(dtype, count));
@@ -128,7 +138,7 @@ namespace plamatrix::internal::tensor
     {
         if (size > byteCount(dtype, count)) throw std::out_of_range("Tensor status read exceeds storage");
         if (size == 0) return;
-        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto lock = context->acquire();
         if (borrowed || cpu_data) std::memcpy(destination, pointer(), size);
 #ifdef PLAMATRIX_WITH_CUDA
         else if (cuda_data) context->cuda_pool->read(destination, cuda_data, size);
@@ -141,7 +151,7 @@ namespace plamatrix::internal::tensor
         if (context != source.context || count != source.count || dtype != source.dtype || borrowed || source.borrowed)
             throw std::invalid_argument("Tensor storage copy requires matching owned storages");
         if (count == 0 || this == &source) return;
-        std::lock_guard<std::recursive_mutex> lock(context->mutex);
+        auto lock = context->acquire();
         if (cpu_data)
         {
             std::memcpy(cpu_data, source.pointer(), byteCount(dtype, count));
@@ -200,7 +210,7 @@ namespace plamatrix::internal::tensor
                 return logicalHostData(tensorops::materialize(value));
             }
             std::vector<std::uint8_t> logical(size);
-            std::lock_guard<std::recursive_mutex> lock(storage.context->mutex);
+            auto lock = storage.context->acquire();
             const auto offset = static_cast<std::size_t>(Access::offset(value)) * element_size;
             if (value.is_cpu())
             {
@@ -218,7 +228,7 @@ namespace plamatrix::internal::tensor
 #ifdef PLAMATRIX_WITH_CUDA
             else if (value.is_cuda())
             {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(value.device().index()));
+                ::plamatrix::internal::cuda::DeviceGuard device_guard(value.device().index());
                 PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(logical.data(),
                     static_cast<const std::uint8_t*>(storage.pointer()) + offset, size, cudaMemcpyDeviceToHost,
                     cuda::NativeAccess::stream(*storage.context->execution)));

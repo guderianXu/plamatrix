@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/handles.h"
 #include <sstream>
 #include <stdexcept>
 #include <limits>
@@ -13,26 +14,6 @@ namespace plamatrix::internal
 
 namespace
 {
-
-/// Lazily initialized cuBLAS handle — created on first call, reused thereafter.
-cublasHandle_t getCublasHandle()
-{
-    static thread_local cublasHandle_t handle = nullptr;
-    static thread_local int handle_device = -1;
-    int current_device = 0;
-    PLAMATRIX_CHECK_CUDA(cudaGetDevice(&current_device));
-    if (handle != nullptr && handle_device != current_device)
-    {
-        PLAMATRIX_CHECK_CUBLAS(cublasDestroy(handle));
-        handle = nullptr;
-    }
-    if (handle == nullptr)
-    {
-        PLAMATRIX_CHECK_CUBLAS(cublasCreate(&handle));
-        handle_device = current_device;
-    }
-    return handle;
-}
 
 int checkedCublasInt(Index value, const char* name)
 {
@@ -145,8 +126,8 @@ void gemmStridedBatchedAsync(const Scalar* A,
         return;
     }
 
-    cublasHandle_t handle = getCublasHandle();
-    PLAMATRIX_CHECK_CUBLAS(cublasSetStream(handle, stream));
+    cuda::Handles lease;
+    const auto handle = lease.blas(stream);
     const Scalar alpha = static_cast<Scalar>(1.0);
     const Scalar beta = static_cast<Scalar>(0.0);
     const int lda = m_int;
@@ -198,8 +179,8 @@ void gemmAsync(const DenseStorage<Scalar, Device::GPU>& A,
     int ldb = k_int;
     int ldc = m_int;
 
-    cublasHandle_t handle = getCublasHandle();
-    PLAMATRIX_CHECK_CUBLAS(cublasSetStream(handle, stream));
+    cuda::Handles lease;
+    const auto handle = lease.blas(stream);
 
     Scalar alpha = static_cast<Scalar>(1.0);
     Scalar beta  = static_cast<Scalar>(0.0);

@@ -1,3 +1,4 @@
+#include "plamatrix/internal/cuda/device_guard.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -44,8 +45,8 @@ namespace plamatrix::internal::candidates
         plan.rank = static_cast<int>(shape.size());
         std::copy(shape.begin(), shape.end(), plan.dimensions);
         auto& context = *tensor::Access::storage(indices).context;
-        std::lock_guard<std::recursive_mutex> lock(context.mutex);
-        PLAMATRIX_CHECK_CUDA(cudaSetDevice(indices.device().index()));
+        auto lock = context.acquire();
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(indices.device().index());
         const auto stream = cuda::NativeAccess::stream(*context.execution);
         const auto rows = output.size(0);
         const auto blocks = static_cast<unsigned>(std::min<Index>((rows - 1) / 256 + 1, 65535));
