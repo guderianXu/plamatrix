@@ -9,3 +9,4 @@
 #include "plamatrix/tensor/ops/indexing.h"
 #include "plamatrix/tensor/ops/matmul.h"
 #include "plamatrix/tensor/batch.h"
+#include "plamatrix/tensor/ops/distance.h"

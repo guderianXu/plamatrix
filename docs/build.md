@@ -453,3 +453,18 @@ ctest --test-dir plamatch/build/tensor -V
 显式要求 CUDA 时，缺少设备会返回错误。基准使用固定种子，输入预先驻留在目标设备，
 每项预热 3 次后统计 31 次同步调用的中位数和 P95，单位为微秒。
 输出包含 Top-K、排序索引、前缀和、前缀最大值和中位数。
+
+### 距离、批处理和异步传输
+
+沿用上面的构建目录，在四个库的父目录中执行。CPU-only 构建会跳过 CUDA 专项。
+在 GPU 机器上检查测试输出，确保没有跳过 CUDA 用例。示例见
+[双向最近邻](examples/tensor-distance.cpp)，接口契约见 [TensorStream](api/tensor-distance.md)。
+
+```powershell
+./plamatrix/build-cuda/test/plamatrix_tensor_tests --gtest_filter="*Distance*:*TensorBatch*"
+./plamatch/build/tensor/plamatch_matching_benchmark hct-gpu 7 plamatch/build/tensor/hct.csv
+./plamatch/build/tensor/plamatch_matching_benchmark sift-gpu 7 plamatch/build/tensor/sift.csv
+```
+
+后两条命令要求包含对应基准模式的 PlaMatch。每组图像的第 0 次为预热，
+其余 7 次为匹配计时，特征提取在计时区间外。输出文件包含最后一轮的匹配行，可用于逐行比较。

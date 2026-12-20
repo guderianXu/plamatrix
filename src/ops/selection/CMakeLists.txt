@@ -1,6 +1,6 @@
-target_sources(plamatrix PRIVATE selection.cpp scan.cpp cpu/selection.cpp)
+target_sources(plamatrix PRIVATE selection.cpp scan.cpp distance.cpp cpu/selection.cpp)
 if(PLAMATRIX_WITH_CUDA)
-    target_sources(plamatrix PRIVATE cuda/selection.cu cuda/scan.cu)
+    target_sources(plamatrix PRIVATE cuda/selection.cu cuda/scan.cu cuda/distance.cu)
 endif()
 if(PLAMATRIX_WITH_OPENCL)
     target_sources(plamatrix PRIVATE opencl/selection.cpp)

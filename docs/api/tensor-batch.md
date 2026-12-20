@@ -2,7 +2,9 @@
 
 `<plamatrix/tensor.h>` 或 `<plamatrix/tensor/batch.h>` 提供 `TensorBatch`、
 `TensorBatchValue`、`TensorBatchJob` 和 `TensorBatchCancelled`。
-普通 Tensor 运算仍在返回前完成；批量接口把同一计算图的 CUDA 加法/乘法排入私有流，最后统一等待。
+普通 Tensor 运算仍在返回前完成。批量接口把加、减、乘排入私有 CUDA 流，
+也可调用 `graph.submit(outputs, stream)` 复用同一设备上的 [TensorStream](tensor-distance.md)。
+复用流时每个任务单独记录完成事件。
 
 ```cpp
 plamatrix::TensorBatch graph;
@@ -18,7 +20,8 @@ auto outputs = job.wait();
 ## 支持范围与内存
 
 - 所有输入必须在同一实际设备上、dtype 相同；支持 CPU/CUDA 的 Float32/Float64。
-- 仅有 `add(a,b)`、`mul(a,b)`；按插入顺序执行，不跨命令融合或重排浮点运算。
+- 支持 `add(a,b)`、`sub(a,b)`、`mul(a,b)`。CUDA 可把相邻且后者使用前者结果、
+  两次输出元素数相同的命令融合为一次内核启动。若中间值被请求或后续分支仍要使用，会保留写入。
   非标量形状必须一致；`numel()==1` 的输入作为整个张量的标量，输出保持另一操作数的形状。
   两个单元素操作数按通常广播决定形状。
 - 输入可为非连续或非零偏移视图，提交时在原设备整理并复制；无隐式 dtype 提升、原地写入或任意广播。
@@ -62,20 +65,16 @@ CUDA 流/事件创建、部分 launch 或事件记录失败时，也先清理在
 `ready()` 的 CUDA 查询错误直接抛出，调用方仍须等待或销毁句柄以完成资源清理。
 默认构造或移出后的任务 `ready()/cancel()` 为 false，`wait()` 抛出 `logic_error`。
 
-每条命令只有一次同 dtype 加法或乘法；跨命令不做 FMA 合并。
+每条命令按原 dtype 分别舍入。融合保留加、减、乘的求值顺序，不跨命令合并为 FMA。
 NaN、有符号零和次正规数沿用对应设备浮点语义，不承诺 NaN payload 跨设备一致。
 该接口不提供 `sum`、`matmul` 或任意回调的顺序保证；显式顺序归约使用 `ordered_sum`。
 
-## 验证和基准
+## 验证
 
 `test/unit/tensor/batch_test.cpp` 覆盖 CPU/CUDA 两种浮点类型、输入快照、视图、重复提交、
 多个在途任务、取消/交付竞争、异常优先级和析构等待；内部故障注入检查完成前缓冲仍存活。
 
 ```powershell
-cmake --build build --target plamatrix_tensor_tests plamatrix_tensor_batch_benchmark tensor_batch_example
+cmake --build build --target plamatrix_tensor_tests
 .\build\test\plamatrix_tensor_tests.exe --gtest_filter=*TensorBatch*
-.\build\benchmark\tensor_compare\plamatrix_tensor_batch_benchmark.exe --backend cuda --elements 16384 --commands 32 --samples 15
 ```
-
-基准同时校验与公开逐项运算逐位一致，报告包含输入快照和等待的总耗时。
-`submit_median_us` 只反映提交阶段，不能当作完整加速比。CPU 的小图可能因快照/arena 成本更慢。

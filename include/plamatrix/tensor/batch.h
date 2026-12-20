@@ -16,6 +16,7 @@ namespace plamatrix::internal::batch
 namespace plamatrix::v1
 {
     class TensorBatch;
+    class TensorStream;
 
     /// Opaque graph value; cannot expose an unfinished Tensor or be used in another batch.
     class TensorBatchValue
@@ -64,14 +65,15 @@ namespace plamatrix::v1
         std::vector<Tensor> wait();
     };
 
-    /// Bounded, reusable Float32/Float64 Add/Mul graph for CPU/CUDA. Builder methods are not thread-safe.
+    /// Bounded, reusable Float32/Float64 Add/Sub/Mul graph for CPU/CUDA. Builder methods are not thread-safe.
     /// Only equal-shape or whole-tensor scalar operands are supported; no in-place writes or dtype promotion.
     class PLAMATRIX_API TensorBatch
     {
         struct Impl;
         std::unique_ptr<Impl> _impl;
         std::size_t check(const TensorBatchValue& value) const;
-        TensorBatchValue binary(TensorBatchValue a, TensorBatchValue b, bool multiply);
+        TensorBatchValue binary(TensorBatchValue a, TensorBatchValue b, bool multiply, bool subtract = false);
+        TensorBatchJob submitImpl(const std::vector<TensorBatchValue>& outputs, const TensorStream* stream) const;
 
     public:
         /// Budget includes input snapshots and all intermediate/output elements; at most 64 binary commands.
@@ -86,11 +88,15 @@ namespace plamatrix::v1
         TensorBatchValue input(const Tensor& tensor);
         /// Append addition; foreign tokens or incompatible non-scalar shapes throw invalid_argument.
         TensorBatchValue add(TensorBatchValue a, TensorBatchValue b);
+        /// Append a minus b with the same restrictions as add().
+        TensorBatchValue sub(TensorBatchValue a, TensorBatchValue b);
         /// Append multiplication with the same restrictions as add().
         TensorBatchValue mul(TensorBatchValue a, TensorBatchValue b);
         /// Validate and synchronously snapshot inputs, then submit. Inputs may be changed after this returns.
         /// CUDA uses a private stream and one output arena; CPU completes during submit. Outputs appear only on wait().
         /// Shapes/devices/types/tokens/budget errors throw before submission. Launch errors are delivered by wait().
         TensorBatchJob submit(const std::vector<TensorBatchValue>& outputs) const;
+        /// Submit to a reusable queue on the same device. Each job has its own completion boundary.
+        TensorBatchJob submit(const std::vector<TensorBatchValue>& outputs, const TensorStream& stream) const;
     };
 } // namespace plamatrix::v1

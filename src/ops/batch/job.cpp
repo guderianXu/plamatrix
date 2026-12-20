@@ -1,6 +1,6 @@
 #include <atomic>
 #include <mutex>
-#include "plamatrix/internal/ops/batch.h"
+#include "stream.h"
 
 namespace plamatrix::v1
 {
@@ -116,26 +116,27 @@ namespace plamatrix::internal::batch
         state->error = std::move(error);
         return TensorBatchJob(std::move(state));
     }
-    TensorBatchJob submit(Work work)
+    TensorBatchJob submit(Work work, const TensorStream* stream)
     {
-        std::shared_ptr<Completion> completion;
         std::exception_ptr error;
         try
         {
-            if (work.values.front().device().type() == kCPU)
-                cpu(work);
+            const auto device = work.values.front().device();
+            if (device.is_cpu()) cpu(work);
 #ifdef PLAMATRIX_WITH_CUDA
             else
-                completion = cuda(work);
+            {
+                const auto queue = stream ? *stream : TensorStream(device);
+                return StreamAccess::enqueue(queue, std::move(work), executeCuda);
+            }
 #else
-            else
-                throw std::runtime_error("Tensor batch CUDA execution requires PLAMATRIX_WITH_CUDA=ON");
+            else throw std::runtime_error("CUDA execution disabled");
 #endif
         }
         catch (...)
         {
             error = std::current_exception();
         }
-        return Access::make(std::move(work), std::move(completion), std::move(error));
+        return Access::make(std::move(work), {}, error);
     }
 } // namespace plamatrix::internal::batch

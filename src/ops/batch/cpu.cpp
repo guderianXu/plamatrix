@@ -16,7 +16,8 @@ namespace plamatrix::internal::batch
             for (Index i = 0; i < out.numel(); ++i)
             {
                 const auto av = ap[a.numel() == 1 ? 0 : i], bv = bp[b.numel() == 1 ? 0 : i];
-                target[i] = command.multiply ? av * bv : av + bv;
+                target[i] = command.op == Command::Op::Mul ? av * bv :
+                            command.op == Command::Op::Sub ? av - bv : av + bv;
             }
         }
     }

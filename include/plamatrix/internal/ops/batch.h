@@ -8,7 +8,8 @@ namespace plamatrix::internal::batch
     struct Command
     {
         std::size_t a, b, out;
-        bool multiply;
+        enum class Op { Add, Sub, Mul } op;
+        bool keep = true;
     };
     struct Work
     {
@@ -28,9 +29,6 @@ namespace plamatrix::internal::batch
         // Retain all submitted resources until completion, including failed/cancelled jobs.
         static TensorBatchJob make(Work work, std::shared_ptr<Completion> completion, std::exception_ptr error = {});
     };
-    TensorBatchJob submit(Work work);
+    TensorBatchJob submit(Work work, const TensorStream* stream);
     void cpu(Work& work);
-#ifdef PLAMATRIX_WITH_CUDA
-    std::shared_ptr<Completion> cuda(Work& work);
-#endif
 } // namespace plamatrix::internal::batch

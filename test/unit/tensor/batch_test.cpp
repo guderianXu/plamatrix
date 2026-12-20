@@ -69,6 +69,42 @@ namespace
         EXPECT_NE(pointer(result[1].cpu()), pointer(actual));
     }
 
+    TEST_P(TensorBatchTest, FusedSubtractSquareBranchesAndRepeatedStreamJobs)
+    {
+        const auto x = pm::arange(2049, options());
+        pm::TensorStream stream(x.device());
+        pm::TensorBatch graph;
+        const auto a = graph.input(x);
+        const auto b = graph.input(pm::full({}, 3, options()));
+        const auto delta = graph.sub(b, a);
+        const auto squared = graph.mul(delta, delta);
+        const auto branch = graph.sub(squared, delta);
+        auto one = graph.submit({branch, delta}, stream);
+        auto two = graph.submit({squared}, stream);
+        const auto second = two.wait();
+        const auto first = one.wait();
+        const auto d = first[1].cpu().to(pm::kInt64);
+        const auto y = first[0].cpu().to(pm::kInt64);
+        const auto z = second[0].cpu().to(pm::kInt64);
+        for (pm::Index i = 0; i < x.numel(); ++i)
+        {
+            const auto diff = 3 - i;
+            ASSERT_EQ(d.data_ptr<pm::Index>()[i], diff);
+            ASSERT_EQ(y.data_ptr<pm::Index>()[i], diff * diff - diff);
+            ASSERT_EQ(z.data_ptr<pm::Index>()[i], diff * diff);
+        }
+        pm::TensorBatch simple;
+        const auto s = simple.input(x);
+        const auto delta2 = simple.sub(s, simple.input(pm::full({}, 3, options())));
+        const auto result = simple.submit({simple.mul(delta2, delta2)}, stream).wait();
+        EXPECT_EQ(result[0].select(0, 5).item<double>(), 4.0);
+        if (x.is_cuda())
+        {
+            const pm::TensorStream host(pm::kCPU);
+            EXPECT_THROW(simple.submit({delta2}, host), std::invalid_argument);
+        }
+    }
+
     TEST_P(TensorBatchTest, ReusableGraphMultipleJobsAndEmptyOutput)
     {
         auto x = pm::full({257}, 2, options());

@@ -1,104 +1,91 @@
 #include <algorithm>
+#include "stream.h"
 #include "plamatrix/internal/core/error_check.h"
-#include "plamatrix/internal/cuda/native.h"
-#include "plamatrix/internal/ops/batch.h"
 
 namespace plamatrix::internal::batch
 {
     namespace
     {
-        class CudaCompletion final : public Completion
-        {
-            std::shared_ptr<ExecutionContext> _execution;
-            cudaEvent_t _event = nullptr;
-            bool _waited = false;
+        using Op = Command::Op;
 
-        public:
-            explicit CudaCompletion(int device)
-                : _execution(ExecutionContext::createShared({Backend::Cuda, static_cast<std::size_t>(device)}))
-            {
-                PLAMATRIX_CHECK_CUDA(cudaEventCreateWithFlags(&_event, cudaEventDisableTiming));
-            }
-            cudaStream_t stream()
-            {
-                return internal::cuda::NativeAccess::stream(*_execution);
-            }
-            void record()
-            {
-                PLAMATRIX_CHECK_CUDA(cudaEventRecord(_event, stream()));
-            }
-            bool ready() const override
-            {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(_execution->device().index)));
-                const auto status = cudaEventQuery(_event);
-                if (status == cudaErrorNotReady)
-                    return false;
-                PLAMATRIX_CHECK_CUDA(status);
-                return true;
-            }
-            void wait() override
-            {
-                PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(_execution->device().index)));
-                _execution->synchronize();
-                _waited = true;
-            }
-            ~CudaCompletion() noexcept override
-            {
-                try
-                {
-                    if (!_waited)
-                        wait();
-                }
-                catch (...)
-                {
-                } // Teardown cannot throw after a device/runtime failure.
-                try
-                {
-                    PLAMATRIX_CHECK_CUDA(cudaSetDevice(static_cast<int>(_execution->device().index)));
-                    PLAMATRIX_CHECK_CUDA(cudaEventDestroy(_event));
-                }
-                catch (...)
-                {
-                }
-            }
+        // Keep the rounding boundary of each eager command even in a fused pair.
+        __device__ float apply(float a, float b, Op op)
+        {
+            if (op == Op::Mul) return __fmul_rn(a, b);
+            return __fadd_rn(a, op == Op::Sub ? -b : b);
+        }
+        __device__ double apply(double a, double b, Op op)
+        {
+            if (op == Op::Mul) return __dmul_rn(a, b);
+            return __dadd_rn(a, op == Op::Sub ? -b : b);
+        }
+
+        template <typename T> struct Input
+        {
+            const T* data;
+            bool scalar;
+            __device__ T get(Index i) const { return data[scalar ? 0 : i]; }
         };
+
         template <typename T>
-        __global__ void binary(const T* a, const T* b, T* out, Index n, Index sa, Index sb, bool multiply)
+        __global__ void binary(Input<T> a, Input<T> b, T* out, Index n, Op op)
         {
             for (Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
                  i += static_cast<Index>(gridDim.x) * blockDim.x)
-                out[i] = multiply ? a[i * sa] * b[i * sb] : a[i * sa] + b[i * sb];
+                out[i] = apply(a.get(i), b.get(i), op);
         }
+
+        template <typename T>
+        __global__ void fused(Input<T> a, Input<T> b, Input<T> c, Input<T> d,
+                              T* intermediate, T* out, Index n, Op first, Op second)
+        {
+            for (Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
+                 i += static_cast<Index>(gridDim.x) * blockDim.x)
+            {
+                const T value = apply(a.get(i), b.get(i), first);
+                if (intermediate) intermediate[i] = value;
+                out[i] = apply(c.data ? c.get(i) : value, d.data ? d.get(i) : value, second);
+            }
+        }
+
         template <typename T> void execute(Work& work, cudaStream_t stream)
         {
-            for (const auto& command : work.commands)
+            const auto input = [&](std::size_t id)
             {
-                const auto& a = work.values[command.a];
-                const auto& b = work.values[command.b];
-                auto& out = work.values[command.out];
-                if (out.numel() == 0)
-                    continue;
-                const auto groups = static_cast<unsigned>(std::min<Index>((out.numel() - 1) / 256 + 1, 65535));
-                binary<<<groups, 256, 0, stream>>>(a.data_ptr<T>(),
-                                                   b.data_ptr<T>(),
-                                                   out.data_ptr<T>(),
-                                                   out.numel(),
-                                                   a.numel() == 1 ? 0 : 1,
-                                                   b.numel() == 1 ? 0 : 1,
-                                                   command.multiply);
+                const auto& x = work.values[id];
+                return Input<T>{x.data_ptr<T>(), x.numel() == 1};
+            };
+            for (std::size_t i = 0; i < work.commands.size(); ++i)
+            {
+                const auto& op = work.commands[i];
+                auto& out = work.values[op.out];
+                const auto n = out.numel();
+                if (!n) continue;
+                const auto blocks = static_cast<unsigned>(std::min<Index>((n - 1) / 256 + 1, 65535));
+                if (i + 1 < work.commands.size())
+                {
+                    const auto& next = work.commands[i + 1];
+                    auto& result = work.values[next.out];
+                    if ((next.a == op.out || next.b == op.out) && result.numel() == n)
+                    {
+                        const auto c = next.a == op.out ? Input<T>{} : input(next.a);
+                        const auto d = next.b == op.out ? Input<T>{} : input(next.b);
+                        fused<<<blocks, 256, 0, stream>>>(input(op.a), input(op.b), c, d,
+                            op.keep ? out.data_ptr<T>() : nullptr, result.data_ptr<T>(), n, op.op, next.op);
+                        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+                        ++i;
+                        continue;
+                    }
+                }
+                binary<<<blocks, 256, 0, stream>>>(input(op.a), input(op.b), out.data_ptr<T>(), n, op.op);
                 PLAMATRIX_CHECK_CUDA(cudaGetLastError());
             }
         }
-    } // namespace
-    std::shared_ptr<Completion> cuda(Work& work)
-    {
-        auto completion = std::make_shared<CudaCompletion>(work.values.front().device().index());
-        // On a partial launch/record failure, the local completion drains before work's buffers unwind.
-        if (work.values.front().dtype() == kFloat32)
-            execute<float>(work, completion->stream());
-        else
-            execute<double>(work, completion->stream());
-        completion->record();
-        return completion;
     }
-} // namespace plamatrix::internal::batch
+
+    void executeCuda(Work& work, cudaStream_t stream)
+    {
+        if (work.values.front().dtype() == kFloat32) execute<float>(work, stream);
+        else execute<double>(work, stream);
+    }
+}
