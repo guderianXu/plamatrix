@@ -57,6 +57,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/topk_test.cpp
     unit/tensor/ordering_test.cpp
     unit/tensor/distance_test.cpp
+    unit/tensor/range_test.cpp
     unit/tensor/candidates_test.cpp
     unit/tensor/cuda_compaction_test.cpp
     unit/tensor/ordered_reduction_test.cpp

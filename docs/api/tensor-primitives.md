@@ -24,7 +24,7 @@
 | P1 | `kUInt8`/`kByte`、`kUInt16`，bitwise_xor/and/left_shift/right_shift | `core/scalar_type.h`、`tensor/ops/elementwise.h` |
 | P2 | `linalg::solve_ex`，批量矩阵与逐矩阵 Int32 info | `linalg/solve.h` |
 
-除 stack/cat/arange、where、nn functional 和 linalg 外，数值/索引操作均提供同名 Tensor 方法；
+除 stack/cat/arange、where、all_in_range、nn functional 和 linalg 外，数值/索引操作均提供同名 Tensor 方法；
 算术支持 Tensor/Tensor、Tensor/Scalar、Scalar/Tensor 的 `+ - * /` 及一元负号。
 `add/sub` 的 alpha 默认为 1；整数结果要求 alpha 为整数。
 
@@ -101,6 +101,22 @@ UInt8/UInt16 整数写入/整数算术分别按低八位/低十六位截断，In
 浮点转换到 UInt8/UInt16 先向零截断再取相应低位，NaN/Inf 或无法安全转为 Int64 的浮点值报错。
 Int32 同时作为 solve_ex 的 info 类型，别名为 kInt；Int64 的 kLong 别名保持。
 这些整数类型与 Bool 一样不受浮点实例化开关控制。卷积/池化仍只接受浮点输入。
+
+## 范围检查
+
+`plamatrix::all_in_range(input, lower, upper)` 同步返回主机端 `bool`。
+输入须是 CPU 或 CUDA 上的 Float32 或 Float64。上下界为有限的 double，端点包含在内，允许相等。
+所有元素满足区间才返回 true。空张量返回 true，NaN 和无穷值使检查失败。
+输入未定义、设备或类型不受支持、界限非有限或下界大于上界时抛出 `std::invalid_argument`。
+
+```cpp
+auto roi = image.narrow(0, 2, 32).narrow(1, 3, 64);
+if (!plamatrix::all_in_range(roi, 0.0, 1.0))
+    throw std::invalid_argument("expected normalized pixels");
+```
+
+二维输入支持非零偏移、行间距和转置。其余非连续输入可能在原设备整理。
+CUDA 只读回一个 4 字节状态，接口能力宏为 `PLAMATRIX_TENSOR_RANGE_API`。
 
 ## 条件、归约与索引
 

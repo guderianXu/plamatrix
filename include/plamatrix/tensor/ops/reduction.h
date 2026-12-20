@@ -1,7 +1,13 @@
 #pragma once
 #include "plamatrix/tensor/tensor.h"
+#define PLAMATRIX_TENSOR_RANGE_API 1
+
 namespace plamatrix::v1
 {
+    /// Synchronous inclusive finite-range check for CPU/CUDA Float32/64. Empty inputs pass.
+    /// Invalid dtype/device or nonfinite/reversed bounds throw invalid_argument. NaNs fail.
+    PLAMATRIX_API bool all_in_range(const Tensor& input, double lower, double upper);
+
     /// Sum all or selected axes; default integral accumulation is Int64. Empty reductions produce zero.
     /// Negative axes are accepted; repeated/invalid axes throw. Empty dims means all axes.
     PLAMATRIX_API Tensor sum(const Tensor& input, std::optional<ScalarType> dtype = std::nullopt);

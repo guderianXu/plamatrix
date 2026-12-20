@@ -461,10 +461,27 @@ ctest --test-dir plamatch/build/tensor -V
 [双向最近邻](examples/tensor-distance.cpp)，接口契约见 [TensorStream](api/tensor-distance.md)。
 
 ```powershell
-./plamatrix/build-cuda/test/plamatrix_tensor_tests --gtest_filter="*Distance*:*TensorBatch*"
+./plamatrix/build-cuda/test/plamatrix_tensor_tests --gtest_filter="*Distance*:*TensorBatch*:*TensorRange*"
 ./plamatch/build/tensor/plamatch_matching_benchmark hct-gpu 7 plamatch/build/tensor/hct.csv
 ./plamatch/build/tensor/plamatch_matching_benchmark sift-gpu 7 plamatch/build/tensor/sift.csv
 ```
 
 后两条命令要求包含对应基准模式的 PlaMatch。每组图像的第 0 次为预热，
 其余 7 次为匹配计时，特征提取在计时区间外。输出文件包含最后一轮的匹配行，可用于逐行比较。
+
+### 验证 GPU 影像交接
+
+使用带有 `placv/tensor.h` 和 `plamatch/tensor.h` 的配套版本。
+在上述 CUDA 配置和构建完成后，从同一父目录安装并运行下游的独立测试。
+两个库和测试都要链接同一个 PlaMatrix 安装包。
+
+```powershell
+cmake --install placv/tmp/tasks/tensor/gpu --prefix "$prefix"
+cmake --install plamatch/build/tensor --prefix "$prefix"
+cmake -S plamatch/tests/placv_interop -B placv/tmp/tasks/tensor/interop -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix"
+cmake --build placv/tmp/tasks/tensor/interop --parallel 1
+ctest --test-dir placv/tmp/tasks/tensor/interop -V
+```
+
+联测强制使用 CUDA，缺少设备时失败。它对比主机中转与直接共享两条路径的特征和匹配记录。
+范围检查的单测可单独使用 `--gtest_filter="*TensorRange*"` 运行。
