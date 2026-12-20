@@ -505,6 +505,17 @@ ctest --test-dir plamatch/build/tensor -V
 多轮结果的一致性。如需同时运行 PlaMatch 的三项编解码测试，配置时将
 `PLAMATCH_TEST_PYTHON` 指向已安装 Pillow、NumPy 和 tifffile 的 Python 解释器。
 
+### Tensor 数值与视图回归
+
+从仓库根目录对已启用测试的构建执行以下命令，按实际配置替换构建目录。
+`TensorBoundary` 覆盖带缩放的混合类型加减、余数、正负零、不同 CPU 舍入模式和空视图。
+核对目标后端实际运行的测试，未编译或不可用的后端会跳过。
+
+```bash
+ctest --test-dir build-cuda -R TensorBoundary --output-on-failure
+ctest --test-dir build-portable -R 'TensorBoundary|TensorVulkanNoInt64' --output-on-failure
+```
+
 ### Tensor 排序与扫描基准
 
 配置 PlaMatrix 时开启 `PLAMATRIX_BUILD_BENCHMARKS=ON`，再构建

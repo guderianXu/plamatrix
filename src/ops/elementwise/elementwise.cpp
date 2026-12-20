@@ -77,9 +77,10 @@ namespace plamatrix::v1
 #define PM_ALPHA(Name, Code) \
     Tensor Name(const Tensor& a, const Tensor& b, Scalar alpha) \
     { \
-        if (!impl::floating(impl::promoted(a.dtype(), b.dtype())) && !alpha.isIntegral()) \
+        const auto type = impl::promoted(a.dtype(), b.dtype()); \
+        if (!impl::floating(type) && !alpha.isIntegral()) \
             throw std::invalid_argument("Integral add/sub requires integral alpha"); \
-        return binary(a, alpha.toDouble() == 1 ? b : mul(b, alpha), impl::Op::Code); \
+        return binary(a, alpha.toDouble() == 1 ? b : mul(b.to(type), alpha), impl::Op::Code); \
     } \
     Tensor Name(const Tensor& a, Scalar b, Scalar alpha) \
     { \

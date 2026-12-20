@@ -183,17 +183,6 @@ namespace plamatrix::internal::tensor
         return result;
     }
 
-    Tensor Access::view(const Tensor& source, std::vector<Index> shape, std::vector<Index> strides, Index offset)
-    {
-        storage(source);
-        Tensor result = source;
-        result._numel = checkedProduct(shape);
-        result._sizes = std::move(shape);
-        result._strides = std::move(strides);
-        result._offset = offset;
-        return result;
-    }
-
     std::vector<std::uint8_t> logicalHostData(const Tensor& value)
     {
         const auto& storage = Access::storage(value);

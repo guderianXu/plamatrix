@@ -57,8 +57,8 @@ namespace
                             const T d = a[(i + 1) * width + k] - b[j * width + k];
                             expected += d * d;
                         }
-                        ASSERT_EQ(distances.data_ptr<T>()[i*35+j], expected);
-                        ASSERT_NEAR(norms.data_ptr<T>()[i*35+j], std::sqrt(expected),
+                        ASSERT_EQ(distances.template data_ptr<T>()[i*35+j], expected);
+                        ASSERT_NEAR(norms.template data_ptr<T>()[i*35+j], std::sqrt(expected),
                                     32 * std::numeric_limits<T>::epsilon());
                         rows[i].emplace_back(expected, j);
                         cols[j].emplace_back(expected, i);
@@ -72,8 +72,8 @@ namespace
                         std::sort(source[i].begin(), source[i].end());
                         for (int k = 0; k < 2; ++k)
                         {
-                            ASSERT_EQ(values.data_ptr<T>()[2*i+k], source[i][k].first);
-                            ASSERT_EQ(ids.data_ptr<I>()[2*i+k], source[i][k].second);
+                            ASSERT_EQ(values.template data_ptr<T>()[2*i+k], source[i][k].first);
+                            ASSERT_EQ(ids.template data_ptr<I>()[2*i+k], source[i][k].second);
                         }
                     }
                 };

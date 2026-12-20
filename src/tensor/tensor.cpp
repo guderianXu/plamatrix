@@ -223,6 +223,7 @@ namespace plamatrix::v1
     void* Tensor::dataPointer() const
     {
         auto& storage = impl::Access::storage(*this);
+        if (_numel == 0) return nullptr;
         auto* pointer = static_cast<std::uint8_t*>(storage.pointer());
         return pointer ? pointer + _offset * impl::scalarBytes(dtype()) : nullptr;
     }

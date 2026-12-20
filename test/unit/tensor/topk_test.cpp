@@ -131,7 +131,7 @@ namespace
             checkTopk<Scalar>(t, 2, -1, true);
             checkTopk<Scalar>(t, 3, 0, false);
             const auto unchanged = x.cpu().contiguous();
-            for (int i = 0; i < 30; ++i) EXPECT_EQ(unchanged.data_ptr<Scalar>()[i], data[i]);
+            for (int i = 0; i < 30; ++i) EXPECT_EQ(unchanged.template data_ptr<Scalar>()[i], data[i]);
         }
 
         template <typename Scalar>

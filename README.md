@@ -13,6 +13,7 @@ PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++
 可组合[广播、索引和归约](docs/api/tensor-primitives.md)、[特征候选收集](docs/api/tensor-candidates.md)、
 [Top-K、稳定排序、前缀扫描和中位数](docs/api/tensor-selection.md)、[描述子距离与异步传输](docs/api/tensor-distance.md)
 和[批量执行](docs/api/tensor-batch.md)。CPU 和 CUDA 可用 `all_in_range` 校验归一化影像，直接检查带行间距的二维视图。
+[Tensor 数值和视图约定](docs/api/tensor-primitives.md)说明混合类型缩放、浮点舍入以及空视图的指针行为。
 [构建与下游验证](docs/build.md#tensor)说明如何用同一安装包编译 PlaCV 和 PlaMatch。
 
 从 1.2.0 起，安装包可通过 `find_package(plamatrix 1.2 CONFIG REQUIRED COMPONENTS Tensor CUDA Float32 Float64)`

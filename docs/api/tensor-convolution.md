@@ -96,7 +96,8 @@ Bool/UInt8/UInt16 Storage 已有的 4 byte 补齐计入物理申请，缓存本�
 - `from_blob` 当前只借用 CPU 连续内存；即使只提供 dtype，未指定 device 仍按指针借用语义使用 CPU。
   显式 Auto/GPU 不接受；调用方负责缓冲区生命周期，不自动上传。
 - `data_ptr<T>()` 检查 dtype，返回 CPU/CUDA 指针且不隐式下载。CUDA 指针只能由设备代码访问；
-  OpenCL/Vulkan 缓冲区没有该类地址，调用会报错。主机读取应先 `cpu()`。
+  非空 OpenCL/Vulkan 缓冲区没有该类地址，调用会报错。主机读取应先 `cpu()`。
+  所有后端的空 Tensor 和空视图在 dtype 检查通过后返回 `nullptr`。
 - `Tensor{}` 是未定义句柄；`empty({})` 是有一个元素的零维标量；含零长度轴的形状是已定义空 Tensor。
 
 当前 `randn` 和部分显式跨设备传输使用主机生成/中转路径。fill_/zero_ 和 zeros/ones/full 在目标设备直接填充，

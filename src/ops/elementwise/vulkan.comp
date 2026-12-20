@@ -73,7 +73,7 @@ layout(push_constant) uniform Parameters { I count; I args[8]; int kind; int op;
 #define IDX(i) readIndex(i)
 #define ATAN2(a,b) ieeeAtan2(a,b)
 #define ROUND(a) roundEven(a)
-#define FMOD(a,b) ieeeFmod(a,b)
+#define FLOAT_REMAINDER(a,b) floatRemainder(a,b)
 #define ABS(a) abs(a)
 #if REAL
 #define FINITE(a) (!isnan(a) && !isinf(a))
@@ -97,9 +97,51 @@ float ieeeAtan2(float y, float x)
 }
 float ieeeFmod(float a, float b)
 {
-    if (isnan(a) || isnan(b) || isinf(a) || b == 0.0) return uintBitsToFloat(0x7fc00000u);
-    if (isinf(b) || a == 0.0) return a;
-    return signedValue(mod(abs(a),abs(b)),a);
+    // Reduce the binary significands instead of rounding a potentially huge quotient.
+    const uint hidden = 0x800000u;
+    uint x = floatBitsToUint(a) & 0x7fffffffu;
+    uint y = floatBitsToUint(b) & 0x7fffffffu;
+    if (x >= 0x7f800000u || y > 0x7f800000u || y == 0u) return uintBitsToFloat(0x7fc00000u);
+    if (x < y) return a;
+
+    int exponent = max(int(y >> 23), 1);
+    int shift = max(int(x >> 23), 1) - exponent;
+    uint divisor = y < hidden ? y : (y & (hidden - 1u)) | hidden;
+    uint r = x < hidden ? x : (x & (hidden - 1u)) | hidden;
+    r %= divisor;
+    // r has at most 24 bits, so each step can consume eight exponent bits of scale.
+    while (shift > 0 && r != 0u)
+    {
+        int chunk = min(shift, 8);
+        r = (r << chunk) % divisor;
+        shift -= chunk;
+    }
+    if (r == 0u) return signedValue(0.0, a);
+
+    // Normalize up to the smallest normal exponent. Subnormals have no hidden bit.
+    int left = min(23 - findMSB(r), exponent - 1);
+    uint bits = (uint(exponent - left - 1) << 23) + (r << left);
+    return signedValue(uintBitsToFloat(bits), a);
+}
+// Express small magnitudes in units of the least subnormal (2^-149).
+// This avoids flushing either operand or the difference to zero on FTZ devices.
+float tinyUnits(uint bits)
+{
+    return bits < 0x800000u ? float(bits) : uintBitsToFloat(bits + (149u << 23));
+}
+float floatRemainder(float a, float b)
+{
+    float r = ieeeFmod(a, b);
+    uint rb = floatBitsToUint(r), bb = floatBitsToUint(b);
+    uint x = rb & 0x7fffffffu, y = bb & 0x7fffffffu;
+    if (x == 0u || x > 0x7f800000u || ((rb ^ bb) >> 31) == 0u) return r;
+
+    // Above this range a subnormal cannot change the rounded difference,
+    // and adjacent floats are separated by at least one normal value.
+    if (y >= (27u << 23)) return r + b;
+    float difference = tinyUnits(y) - tinyUnits(x);
+    uint bits = difference < 8388608.0 ? uint(difference) : floatBitsToUint(difference) - (149u << 23);
+    return signedValue(uintBitsToFloat(bits), b);
 }
 S valueFromWords(uint lo, uint hi)
 {

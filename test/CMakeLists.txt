@@ -70,6 +70,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/cuda_pooling_test.cpp
     unit/tensor/native_fill_transfer_test.cpp
     unit/tensor/primitives_test.cpp
+    unit/tensor/boundary_test.cpp
     unit/tensor/linalg_batch_test.cpp
     unit/tensor/parallel_ops_test.cpp
     unit/tensor/cuda_pool_test.cpp
@@ -173,7 +174,7 @@ gtest_discover_tests(plamatrix_tensor_tests TEST_PREFIX plamatrix. DISCOVERY_MOD
     PROPERTIES ENVIRONMENT "PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders")
 if(PLAMATRIX_WITH_VULKAN)
     add_test(NAME plamatrix.TensorVulkanNoInt64 COMMAND plamatrix_tensor_tests
-        "--gtest_filter=*Primitives*:*TensorResidency*:*ParallelOps*")
+        "--gtest_filter=*Primitives*:*TensorResidency*:*ParallelOps*:*TensorBoundary*")
     set_tests_properties(plamatrix.TensorVulkanNoInt64 PROPERTIES ENVIRONMENT
         "PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders;PLAMATRIX_VULKAN_DISABLE_SHADER_INT64=1")
 endif()

@@ -18,11 +18,33 @@ namespace plamatrix::internal::tensorops
             return static_cast<T>(static_cast<std::make_unsigned_t<T>>(a) + static_cast<std::make_unsigned_t<T>>(b));
         else return a + b;
     }
+    template <typename T> PM_HD T roundEven(T value)
+    {
+#ifdef __CUDA_ARCH__
+        // Device nearbyint always rounds ties to even.
+        return ::nearbyint(value);
+#else
+        // Fractional inputs are small enough to test parity exactly. Truncation
+        // preserves signed zero and does not consult the caller's rounding mode.
+        if (!std::isfinite(value)) return value;
+        const T whole = std::trunc(value);
+        const T fraction = std::abs(value - whole);
+        if (fraction > T(0.5) || (fraction == T(0.5) && static_cast<Index>(whole) % 2 != 0))
+            return whole + std::copysign(T(1), value);
+        return whole;
+#endif
+    }
+
     template <typename T> PM_HD T apply(T a, T b, T upper, Op op)
     {
         if (op == Op::Add) return addValue(a, b);
         if (op == Op::Sub || op == Op::Neg || op == Op::Abs)
         {
+            if constexpr (std::is_floating_point_v<T>)
+            {
+                if (op == Op::Neg) return -a;
+                if (op == Op::Abs) return ::fabs(a);
+            }
             const auto x = op == Op::Sub ? a : T(0);
             const auto y = op == Op::Sub ? b : a;
             if (op == Op::Abs && a >= 0) return a;
@@ -69,7 +91,7 @@ namespace plamatrix::internal::tensorops
             case Op::Cos: return ::cos(a);
             case Op::Atan2: return ::atan2(a, b);
             case Op::Floor: return ::floor(a);
-            case Op::Round: return ::nearbyint(a);
+            case Op::Round: return roundEven(a);
             case Op::Remainder:
             {
                 auto r = ::fmod(a, b);

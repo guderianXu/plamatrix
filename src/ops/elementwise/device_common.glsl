@@ -49,11 +49,13 @@ S applyValue(S a, S b, S upper, int op)
     if (op == 0) return addValue(a, b);
     if (op == 1 || op == 4 || op == 5)
     {
+#if REAL
+        if (op == 4) return -a;
+        if (op == 5) return ABS(a);
+        return a - b;
+#else
         if (op == 5 && a >= S(0)) return a;
         S x = op == 1 ? a : S(0), y = op == 1 ? b : a;
-#if REAL
-        return x - y;
-#else
         return wrapValue(S(U(x) - U(y)));
 #endif
     }
@@ -77,8 +79,12 @@ S applyValue(S a, S b, S upper, int op)
     if (op == 13) return ROUND(a);
     if (op == 14)
     {
+#ifdef FLOAT_REMAINDER
+        return FLOAT_REMAINDER(a, b);
+#else
         S r = FMOD(a, b);
         return r != S(0) && ((r < S(0)) != (b < S(0))) ? r + b : r;
+#endif
     }
 #else
     if (op == 14)

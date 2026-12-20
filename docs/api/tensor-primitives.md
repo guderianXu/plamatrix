@@ -30,7 +30,9 @@
 
 除 stack/cat/arange、where、all_in_range、nn functional 和 linalg 外，数值/索引操作均提供同名 Tensor 方法；
 算术支持 Tensor/Tensor、Tensor/Scalar、Scalar/Tensor 的 `+ - * /` 及一元负号。
-`add/sub` 的 alpha 默认为 1；整数结果要求 alpha 为整数。
+`add/sub` 的 alpha 默认为 1，整数结果要求 alpha 为整数。两个数值 Tensor 先确定共同类型，
+再按该类型缩放第二项。例如 Int64 的 0 加上 UInt8 的 200 乘以 2，结果为 Int64 的 400。
+相同宽度的整数运算仍按该宽度环绕。
 
 ## 切片、视图与窗口
 
@@ -43,7 +45,9 @@ auto blocks = image.unfold(-2, 4, 4).unfold(-2, 4, 4);
 
 四种操作共享源存储；对非重叠视图的修改会反映到源 Tensor。维度支持负数，select/narrow 的起点支持
 从末尾计数。slice 起止位置会截断到合法范围，end 不包含在结果中，省略 start/end 表示轴边界。
-step 必须正，不实现负步长；非法维度、越界 select/narrow 抛出 `out_of_range`。
+step 必须正，不实现负步长。非法维度、越界 select/narrow 抛出 `out_of_range`。
+视图步长、偏移或窗口数超出 Index 表示范围时抛出 `overflow_error`。
+空视图仍共享存储，类型匹配的 `data_ptr<T>()` 返回 `nullptr`，包括有步长切片末端的零长 narrow。
 
 unfold 在被选轴位置放入窗口数 `(length-size)/step+1`，把窗口大小追加为最后一轴；窗口可重叠，
 size 允许 0。标量 unfold(0,1,step) 得到一维长度 1，size=0 得到空一维 Tensor。
@@ -94,7 +98,9 @@ add/sub 的此路径要求 alpha 为合法的 1；整数 remainder、需要类�
 首次标量调用前设置 `PLAMATRIX_TENSOR_DISABLE_INLINE_SCALARS=1` 可对照原标量 Tensor 路径。
 
 `div` 对整数输入进行浮点真除；sqrt/exp/sin/cos/atan2 的整数输入提升到默认浮点类型。
-floor/round 保留输入数值类型，round 采用半值取偶数；remainder 的非零结果与除数同号。
+floor/round 保留输入数值类型。round 最接近的两个整数等距时取偶数，不依赖调用线程的舍入模式。
+浮点 neg 翻转零的符号，abs 将两种零都转为正零。因此 `atan2(neg(+0), -1)` 返回 −π。
+浮点 remainder 先求截断商对应的余数，非零时调整为与除数同号，零保留被除数的符号。
 整数 remainder 的零除数报错，浮点除零按 IEEE 浮点规则产生 Inf/NaN。
 clamp 支持只给 min 或 max，二者至少给一个；min>max 时有限输入均为 max，NaN 输入或边界传播 NaN。
 Bool 不接受 sub/neg/abs 和移位；浮点不接受 bitwise 系列。

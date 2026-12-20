@@ -2,6 +2,43 @@
 #include <limits>
 #include "plamatrix/internal/tensor/storage.h"
 
+namespace plamatrix::internal::tensor
+{
+    namespace
+    {
+        Index checkedOffset(Index base, Index index, Index stride)
+        {
+            const auto delta = checkedMultiply(index, stride);
+            if (delta > std::numeric_limits<Index>::max() - base)
+                throw std::overflow_error("Tensor view offset overflows Index");
+            return base + delta;
+        }
+    }
+
+    Tensor Access::view(const Tensor& source, std::vector<Index> shape, std::vector<Index> strides, Index offset)
+    {
+        const auto& backing = storage(source);
+        if (shape.size() != strides.size() || offset < 0)
+            throw std::invalid_argument("Invalid Tensor view rank or offset");
+        const auto count = checkedProduct(shape);
+        Index last = offset;
+        for (std::size_t axis = 0; axis < shape.size(); ++axis)
+        {
+            if (strides[axis] < 0) throw std::invalid_argument("Negative Tensor view stride");
+            if (count && shape[axis] > 1)
+                last = checkedOffset(last, shape[axis] - 1, strides[axis]);
+        }
+        if (count && last >= backing.count) throw std::out_of_range("Tensor view exceeds storage");
+        Tensor result;
+        result._storage = source._storage;
+        result._numel = count;
+        result._sizes = std::move(shape);
+        result._strides = std::move(strides);
+        result._offset = count ? offset : 0;
+        return result;
+    }
+}
+
 namespace plamatrix::v1
 {
     namespace impl = internal::tensor;
@@ -21,8 +58,9 @@ namespace plamatrix::v1
         auto shape = sizes(), strides = this->strides();
         shape[dim] = last <= first ? 0 : (last - first - 1) / step + 1;
         strides[dim] = impl::checkedMultiply(strides[dim], step);
-        return impl::Access::view(*this, std::move(shape), std::move(strides),
-            impl::Access::offset(*this) + first * stride(dim));
+        // An empty end slice can lie beyond one-past the backing storage.
+        const auto offset = numel() && shape[dim] ? impl::checkedOffset(_offset, first, stride(dim)) : 0;
+        return impl::Access::view(*this, std::move(shape), std::move(strides), offset);
     }
 
     Tensor Tensor::narrow(Index dim, Index start, Index length) const
@@ -40,7 +78,7 @@ namespace plamatrix::v1
         if (index < 0) index += size(dim);
         if (index < 0 || index >= size(dim)) throw std::out_of_range("select index exceeds dimension");
         auto shape = sizes(), strides = this->strides();
-        const auto offset = impl::Access::offset(*this) + index * stride(dim);
+        const auto offset = numel() ? impl::checkedOffset(_offset, index, stride(dim)) : 0;
         shape.erase(shape.begin() + dim);
         strides.erase(strides.begin() + dim);
         return impl::Access::view(*this, std::move(shape), std::move(strides), offset);
@@ -58,7 +96,7 @@ namespace plamatrix::v1
         if (length < 0 || length > size(dim) || step <= 0)
             throw std::invalid_argument("unfold requires 0 <= size <= dimension and positive step");
         auto shape = sizes(), strides = this->strides();
-        shape[dim] = (size(dim) - length) / step + 1;
+        shape[dim] = impl::checkedOffset(1, (size(dim) - length) / step, 1);
         shape.push_back(length);
         strides.push_back(stride(dim));
         strides[dim] = impl::checkedMultiply(stride(dim), step);
