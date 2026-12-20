@@ -1,0 +1,10 @@
+#pragma once
+#include "plamatrix/tensor/tensor.h"
+#include "plamatrix/tensor/ops/selection.h"
+#include "plamatrix/tensor/ops/masking.h"
+#include "plamatrix/tensor/ops/extrema.h"
+#include "plamatrix/tensor/ops/elementwise.h"
+#include "plamatrix/tensor/ops/reduction.h"
+#include "plamatrix/tensor/ops/indexing.h"
+#include "plamatrix/tensor/ops/matmul.h"
+#include "plamatrix/tensor/batch.h"

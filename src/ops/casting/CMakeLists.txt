@@ -1,0 +1,12 @@
+target_sources(plamatrix PRIVATE common.cpp)
+if(PLAMATRIX_WITH_CUDA)
+    target_sources(plamatrix PRIVATE cuda.cu cuda_fast.cu)
+endif()
+if(PLAMATRIX_WITH_OPENCL)
+    target_sources(plamatrix PRIVATE opencl.cpp)
+endif()
+if(PLAMATRIX_WITH_VULKAN)
+    target_sources(plamatrix PRIVATE vulkan.cpp)
+    plamatrix_add_operator_vulkan_shader(ops_tensor_cast vulkan.comp
+        DEPENDS "${PROJECT_SOURCE_DIR}/src/ops/elementwise/soft_int64.glsl")
+endif()

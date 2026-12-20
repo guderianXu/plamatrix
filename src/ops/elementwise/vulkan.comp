@@ -1,0 +1,231 @@
+#version 450
+#ifndef NO_INT64
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#endif
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) buffer ABuffer { uint a_raw[]; };
+layout(binding = 1, std430) readonly buffer BBuffer { uint b_raw[]; };
+layout(binding = 2, std430) readonly buffer CBuffer { uint c_raw[]; };
+layout(binding = 3, std430) buffer YBuffer { uint y_raw[]; };
+layout(binding = 4, std430) buffer ZBuffer { uint z_raw[]; };
+#ifdef NO_INT64
+#define I int
+#define U uint
+#else
+#define I int64_t
+#define U uint64_t
+#endif
+layout(binding = 5, std430) readonly buffer MetaBuffer { I m[]; };
+layout(push_constant) uniform Parameters { I count; I args[8]; int kind; int op; } p;
+#if KIND == 0
+#define S float
+#define REAL 1
+#elif KIND == 2 && defined(NO_INT64)
+#define S uvec2
+#define REAL 0
+#define SOFT64 1
+#include "soft_int64.glsl"
+#include "soft_arithmetic.glsl"
+#define VALUE(x) softFromInt(x)
+#define EQUAL(a,b) softEqual(a,b)
+#define LESS(a,b) softLess(a,b)
+#else
+#define S I
+#define REAL 0
+#endif
+#if KIND == 2
+#define BITS 64
+#define SMIN (-9223372036854775807l-1l)
+#elif KIND == 5
+#define BITS 32
+#ifdef NO_INT64
+#define SMIN (-2147483647-1)
+#else
+#define SMIN (-2147483647l-1l)
+#endif
+#elif KIND == 6
+#define BITS 16
+#define SMIN 0
+#else
+#define BITS 8
+#define SMIN 0
+#endif
+#define META_PARAM
+#define ORDERED_VALUE precise
+#define META_ARG
+#define ALL_PARAMS
+#define ALL_ARGS
+#define P p
+#define M(i) m[uint(i)]
+#define A(i) readA(i)
+#define ASTORE(i,v) storeA(i,v)
+#define B(i) readB(i)
+#define C(i) readFlag(i)
+#define CVAL(i) readC(i)
+#define Y(i,v) storeY(i,v)
+#define YLOAD(i) readY(i)
+#define FILL_VALUE(lo,hi) valueFromWords(lo,hi)
+#define FLAG(i,v) writeFlag(i,v)
+#define INFO(i,v) z_raw[uint(i)] = uint(v)
+#define INFO_LOAD(i) int(z_raw[uint(i)])
+#define Z(i,v) storeIndex(i,v)
+#define IDX(i) readIndex(i)
+#define ATAN2(a,b) ieeeAtan2(a,b)
+#define ROUND(a) roundEven(a)
+#define FMOD(a,b) ieeeFmod(a,b)
+#define ABS(a) abs(a)
+#if REAL
+#define FINITE(a) (!isnan(a) && !isinf(a))
+#else
+#define FINITE(a) true
+#endif
+float signedValue(float magnitude, float sign_source)
+{
+    return uintBitsToFloat(floatBitsToUint(magnitude) | (floatBitsToUint(sign_source) & 0x80000000u));
+}
+float ieeeAtan2(float y, float x)
+{
+    const float pi = 3.14159265358979323846;
+    if (isnan(y) || isnan(x)) return uintBitsToFloat(0x7fc00000u);
+    bool negative_x = (floatBitsToUint(x) & 0x80000000u) != 0;
+    if (y == 0.0) return negative_x ? signedValue(pi,y) : y;
+    if (x == 0.0) return signedValue(pi/2.0,y);
+    if (isinf(y)) return signedValue(isinf(x) ? (negative_x ? 3.0*pi/4.0 : pi/4.0) : pi/2.0,y);
+    if (isinf(x)) return signedValue(negative_x ? pi : 0.0,y);
+    return atan(y,x);
+}
+float ieeeFmod(float a, float b)
+{
+    if (isnan(a) || isnan(b) || isinf(a) || b == 0.0) return uintBitsToFloat(0x7fc00000u);
+    if (isinf(b) || a == 0.0) return a;
+    return signedValue(mod(abs(a),abs(b)),a);
+}
+S valueFromWords(uint lo, uint hi)
+{
+#if KIND == 0
+    return uintBitsToFloat(lo);
+#elif KIND == 2 && defined(NO_INT64)
+    return uvec2(lo,hi);
+#elif KIND == 2
+    return I(U(lo) | (U(hi) << 32));
+#elif KIND == 5
+    return I(int(lo));
+#else
+    return I(lo);
+#endif
+}
+S readA(I i)
+{
+#if KIND == 3 || KIND == 4
+    return S((a_raw[uint(i / 4)] >> (uint(i % 4) * 8)) & 255);
+#elif KIND == 6
+    return S((a_raw[uint(i / 2)] >> (uint(i % 2) * 16)) & 65535);
+#elif KIND == 2
+    return valueFromWords(a_raw[uint(2*i)], a_raw[uint(2*i+1)]);
+#else
+    return valueFromWords(a_raw[uint(i)], 0);
+#endif
+}
+S readB(I i)
+{
+#if KIND == 3 || KIND == 4
+    return S((b_raw[uint(i / 4)] >> (uint(i % 4) * 8)) & 255);
+#elif KIND == 6
+    return S((b_raw[uint(i / 2)] >> (uint(i % 2) * 16)) & 65535);
+#elif KIND == 2
+    return valueFromWords(b_raw[uint(2*i)], b_raw[uint(2*i+1)]);
+#else
+    return valueFromWords(b_raw[uint(i)], 0);
+#endif
+}
+S readC(I i)
+{
+#if KIND == 3 || KIND == 4
+    return S((c_raw[uint(i / 4)] >> (uint(i % 4) * 8)) & 255);
+#elif KIND == 6
+    return S((c_raw[uint(i / 2)] >> (uint(i % 2) * 16)) & 65535);
+#elif KIND == 2
+    return valueFromWords(c_raw[uint(2*i)], c_raw[uint(2*i+1)]);
+#else
+    return valueFromWords(c_raw[uint(i)], 0);
+#endif
+}
+S readY(I i)
+{
+#if KIND == 3 || KIND == 4
+    return S((y_raw[uint(i / 4)] >> (uint(i % 4) * 8)) & 255);
+#elif KIND == 6
+    return S((y_raw[uint(i / 2)] >> (uint(i % 2) * 16)) & 65535);
+#elif KIND == 2
+    return valueFromWords(y_raw[uint(2*i)], y_raw[uint(2*i+1)]);
+#else
+    return valueFromWords(y_raw[uint(i)], 0);
+#endif
+}
+void storeA(I i, S v)
+{
+#if KIND == 0
+    a_raw[uint(i)] = floatBitsToUint(v);
+#elif KIND == 2 && defined(NO_INT64)
+    a_raw[uint(2*i)] = v.x; a_raw[uint(2*i+1)] = v.y;
+#elif KIND == 2
+    a_raw[uint(2*i)] = uint(U(v)); a_raw[uint(2*i+1)] = uint(U(v) >> 32);
+#elif KIND == 5
+    a_raw[uint(i)] = uint(v);
+#elif KIND == 6
+    uint shift = uint(i % 2) * 16;
+    atomicAnd(a_raw[uint(i / 2)], ~(65535u << shift));
+    atomicOr(a_raw[uint(i / 2)], (uint(v) & 65535u) << shift);
+#else
+    uint shift = uint(i % 4) * 8;
+    atomicAnd(a_raw[uint(i / 4)], ~(255u << shift)); atomicOr(a_raw[uint(i / 4)], (uint(v) & 255u) << shift);
+#endif
+}
+void storeY(I i, S v)
+{
+#if KIND == 0
+    y_raw[uint(i)] = floatBitsToUint(v);
+#elif KIND == 2 && defined(NO_INT64)
+    y_raw[uint(2*i)] = v.x; y_raw[uint(2*i+1)] = v.y;
+#elif KIND == 2
+    y_raw[uint(2*i)] = uint(U(v)); y_raw[uint(2*i+1)] = uint(U(v) >> 32);
+#elif KIND == 5
+    y_raw[uint(i)] = uint(v);
+#elif KIND == 6
+    uint shift = uint(i % 2) * 16;
+    atomicAnd(y_raw[uint(i / 2)], ~(65535u << shift));
+    atomicOr(y_raw[uint(i / 2)], (uint(v) & 65535u) << shift);
+#else
+    uint shift = uint(i % 4) * 8;
+    atomicAnd(y_raw[uint(i / 4)], ~(255u << shift)); atomicOr(y_raw[uint(i / 4)], (uint(v) & 255u) << shift);
+#endif
+}
+uint readFlag(I i) { return (c_raw[uint(i / 4)] >> (uint(i % 4) * 8)) & 255; }
+void writeFlag(I i, bool v)
+{
+    uint shift = uint(i % 4) * 8;
+    atomicAnd(y_raw[uint(i / 4)], ~(255u << shift)); atomicOr(y_raw[uint(i / 4)], uint(v) << shift);
+}
+#ifdef NO_INT64
+I readIndex(I i) { return int(b_raw[uint(2*i)]); }
+void storeIndex(I i, I v) { z_raw[uint(2*i)] = uint(v); z_raw[uint(2*i+1)] = v < 0 ? 0xffffffffu : 0u; }
+#else
+I readIndex(I i) { return I(U(b_raw[uint(2*i)]) | (U(b_raw[uint(2*i+1)]) << 32)); }
+void storeIndex(I i, I v) { z_raw[uint(2*i)] = uint(U(v)); z_raw[uint(2*i+1)] = uint(U(v) >> 32); }
+#endif
+#include "device_common.glsl"
+void main()
+{
+    if (p.kind == 0 && p.op == 23 && p.args[4] != 0)
+    {
+        if (gl_GlobalInvocationID.x != 0) return;
+        for (I i = 0; i < p.count; ++i) compute(i);
+        return;
+    }
+    for (I i = I(gl_GlobalInvocationID.x); i < p.count; i += I(gl_NumWorkGroups.x) * 64)
+    {
+        compute(i);
+        if (p.count - i <= I(gl_NumWorkGroups.x) * 64) break;
+    }
+}

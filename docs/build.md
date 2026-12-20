@@ -405,3 +405,42 @@ ls /dev/nvidia*     # 检查设备节点
 ```bash
 export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
 ```
+
+## Tensor
+
+Tensor 随 `plamatrix::plamatrix` 一起编译和安装。使用方显式包含
+`<plamatrix/tensor.h>`，按需引入 `<plamatrix/linalg.h>` 和 `<plamatrix/nn/functional.h>`。
+仅使用 CPU 时，单独配置构建目录并关闭 `PLAMATRIX_WITH_CUDA` 和 `PLAMATRIX_WITH_OPENCL`。
+
+### 用同一份 CUDA 安装包验证 PlaCV 和 PlaMatch
+
+从包含四个库源码目录的父目录运行以下 PowerShell 命令。示例使用 Ninja、CMake 3.24 或更新版本、
+CUDA Toolkit、可被 CMake 找到的 GoogleTest 和支持 C++20 的下游编译器。
+`native` 选择本机 GPU 架构，交叉编译时应改成目标架构编号。
+保留默认的 Float32 和 Float64 支持，PlaCV 的 GPU 测试需要双精度。
+
+```powershell
+$prefix = Join-Path $PWD 'plamatrix/build-cuda/install'
+$pm = Join-Path $prefix 'lib/cmake/plamatrix'
+cmake -S plamatrix -B plamatrix/build-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLAMATRIX_WITH_CUDA=ON -DPLAMATRIX_WITH_OPENCL=OFF -DCMAKE_CUDA_ARCHITECTURES=native -DPLAMATRIX_BUILD_TESTS=ON
+cmake --build plamatrix/build-cuda --parallel 2
+ctest --test-dir plamatrix/build-cuda --output-on-failure
+cmake --install plamatrix/build-cuda --prefix "$prefix"
+
+cmake -S platest -B placv/tmp/tasks/tensor/platest -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build placv/tmp/tasks/tensor/platest
+cmake --install placv/tmp/tasks/tensor/platest --prefix "$prefix"
+cmake -S placv -B placv/tmp/tasks/tensor/gpu -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLACV_WITH_CUDA=ON -DPLACV_BUILD_TESTS=ON -DCMAKE_CUDA_ARCHITECTURES=native "-Dplamatrix_DIR=$pm" "-Dplatest_DIR=$prefix/lib/cmake/platest"
+cmake --build placv/tmp/tasks/tensor/gpu --parallel 2
+ctest --test-dir placv/tmp/tasks/tensor/gpu --output-on-failure
+
+cmake -S plamatch -B plamatch/build/tensor -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLAMATCH_WITH_PLAMATRIX=ON -DPLAMATCH_BUILD_TESTS=ON -DPLAMATCH_TEST_REQUIRE_GPU=ON -DPLAMATCH_BUILD_BENCHMARKS=ON "-Dplamatrix_DIR=$pm"
+cmake --build plamatch/build/tensor --parallel 2
+ctest --test-dir plamatch/build/tensor -V
+./plamatch/build/tensor/plamatch_tensor_diagnostics --mode stability --iterations 3 --size 96 --require-cuda --output-dir plamatch/build/tensor/stability
+```
+
+核对 `placv.Legacy.gpu` 通过，PlaMatch 的 Tensor 集成、分阶段和后处理测试应使用
+`--require-gpu`，设备日志应显示 `plamatrix:cuda:<设备编号>`。最后一条命令单独检查 HCT 和 SIFT
+多轮结果的一致性。如需同时运行 PlaMatch 的三项编解码测试，配置时将
+`PLAMATCH_TEST_PYTHON` 指向已安装 Pillow、NumPy 和 tifffile 的 Python 解释器。

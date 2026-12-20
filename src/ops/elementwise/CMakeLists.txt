@@ -1,0 +1,22 @@
+target_sources(plamatrix PRIVATE common.cpp elementwise.cpp cpu.cpp fill.cpp)
+if(PLAMATRIX_WITH_CUDA)
+    target_sources(plamatrix PRIVATE cuda.cu cuda_metadata.cpp cuda_scalar.cu fill_cuda.cu)
+endif()
+if(PLAMATRIX_WITH_OPENCL)
+    target_sources(plamatrix PRIVATE opencl.cpp)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/device_common.glsl" TENSOR_DEVICE_SOURCE)
+    configure_file(opencl_source.h.in "${PROJECT_BINARY_DIR}/generated/plamatrix/internal/tensor_opencl_source.h" @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/device_common.glsl")
+endif()
+if(PLAMATRIX_WITH_VULKAN)
+    target_sources(plamatrix PRIVATE vulkan.cpp)
+    foreach(kind RANGE 0 6)
+        if(NOT kind EQUAL 1)
+            plamatrix_add_operator_vulkan_shader(ops_tensor_${kind} vulkan.comp DEFINITIONS KIND=${kind}
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/device_common.glsl")
+            plamatrix_add_operator_vulkan_shader(ops_tensor_32_${kind} vulkan.comp DEFINITIONS KIND=${kind} NO_INT64=1
+                DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/device_common.glsl"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/soft_int64.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/soft_arithmetic.glsl")
+        endif()
+    endforeach()
+endif()

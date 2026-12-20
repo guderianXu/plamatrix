@@ -48,6 +48,133 @@ target_compile_definitions(plamatrix_tests PRIVATE
 )
 
 include(GoogleTest)
+
+add_executable(plamatrix_tensor_tests
+    unit/tensor/tensor_test.cpp
+    unit/tensor/interop_test.cpp
+    unit/tensor/uint16_test.cpp
+    unit/tensor/tensor_alignment_test.cpp
+    unit/tensor/topk_test.cpp
+    unit/tensor/candidates_test.cpp
+    unit/tensor/cuda_compaction_test.cpp
+    unit/tensor/ordered_reduction_test.cpp
+    unit/tensor/batch_test.cpp
+    unit/tensor/cuda_scatter_test.cpp
+    unit/tensor/cuda_cast_test.cpp
+    unit/tensor/cuda_scalar_test.cpp
+    unit/tensor/cuda_frontend_test.cpp
+    unit/tensor/cuda_collection_test.cpp
+    unit/tensor/cuda_pooling_test.cpp
+    unit/tensor/native_fill_transfer_test.cpp
+    unit/tensor/primitives_test.cpp
+    unit/tensor/parallel_ops_test.cpp
+    unit/tensor/cuda_pool_test.cpp
+    unit/tensor/cuda_cache_test.cpp
+    unit/tensor/cuda_small_cache_test.cpp
+    unit/tensor/cpu_pool_test.cpp
+    unit/tensor/residency_test.cpp
+    unit/nn/convolution_test.cpp)
+target_link_libraries(plamatrix_tensor_tests PRIVATE plamatrix GTest::gtest_main)
+add_test(NAME plamatrix.TensorCpuLegacyAllocator COMMAND plamatrix_tensor_tests
+    "--gtest_filter=*Primitives*:*TensorResidency*:*ParallelOps*:*Conv2d*:TensorCpuPool.*")
+set_tests_properties(plamatrix.TensorCpuLegacyAllocator PROPERTIES
+    ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_CPU_POOL=1;OMP_NUM_THREADS=4;PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders")
+if(PLAMATRIX_WITH_CUDA)
+    add_test(NAME plamatrix.TensorLegacyFillTransfer COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*NativeFillTransfer*:*TensorResidency*")
+    set_tests_properties(plamatrix.TensorLegacyFillTransfer PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_DEVICE_FILL=1;PLAMATRIX_TENSOR_DISABLE_VIEW_TRANSFER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaGenericPooling COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaPooling*:*Candidates*")
+    set_tests_properties(plamatrix.TensorCudaGenericPooling PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_TILED_POOL=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaLegacyCollection COMMAND plamatrix_tensor_tests
+        "--gtest_filter=TensorCudaCollection.*:TensorCudaCompaction.*:*Candidates*")
+    set_tests_properties(plamatrix.TensorCudaLegacyCollection PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_MAPPED_COUNT=1;PLAMATRIX_TENSOR_DISABLE_INLINE_COORDINATES=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaCopiedCollectionCount COMMAND plamatrix_tensor_tests
+        "--gtest_filter=TensorCudaCollection.*:TensorCudaCompaction.*:*Candidates*")
+    set_tests_properties(plamatrix.TensorCudaCopiedCollectionCount PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_MAPPED_STATUS=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaGenericPad COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaFrontends*:*Primitives*Pad*")
+    set_tests_properties(plamatrix.TensorCudaGenericPad PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_FAST_PAD=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaGenericPredicates COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaFrontends*:*Candidates*")
+    set_tests_properties(plamatrix.TensorCudaGenericPredicates PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_SCALAR_PREDICATES=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaNoReadyCache COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaCache*:*TensorCudaSmallCache*:*TensorCudaScalar*:*TensorCudaCast*:*TensorResidency*:TensorCudaPool.*:*TensorBatch*")
+    set_tests_properties(plamatrix.TensorCudaNoReadyCache PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_READY_CACHE=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaNoSmallCache COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaCache*:*TensorCudaSmallCache*:*Primitives*:*ParallelOps*:*TensorResidency*:TensorCudaPool.*")
+    set_tests_properties(plamatrix.TensorCudaNoSmallCache PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_SMALL_CACHE=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaLegacyScalars COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScalar*:*Primitives*:*TensorResidency*")
+    set_tests_properties(plamatrix.TensorCudaLegacyScalars PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_INLINE_SCALARS=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaLegacyCast COMMAND plamatrix_tensor_tests
+        "--gtest_filter=TensorCudaCast.*:*TensorResidency*:*Alignment*Conversions*:*Alignment*Copy*")
+    set_tests_properties(plamatrix.TensorCudaLegacyCast PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_FAST_CAST=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaCopiedCastStatus COMMAND plamatrix_tensor_tests
+        "--gtest_filter=TensorCudaCast.*:*TensorResidency*")
+    set_tests_properties(plamatrix.TensorCudaCopiedCastStatus PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_MAPPED_STATUS=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaExistingCast COMMAND plamatrix_tensor_tests
+        "--gtest_filter=TensorCudaCast.*:*TensorResidency*")
+    set_tests_properties(plamatrix.TensorCudaExistingCast PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_FRESH_CAST=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaWarpScatter COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaWarpScatter PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_COUNTING_SCATTER=1;PLAMATRIX_TENSOR_DISABLE_SORTED_SCATTER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaLegacyHistogram COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaLegacyHistogram PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_COUNTING_SCATTER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaClearedScatterStatus COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaClearedScatterStatus PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_SCATTER_EPOCH=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaScatterMetadata COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaScatterMetadata PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_SCATTER_FRONTEND=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaUploadedMetadata COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*OrderedReduction*:*Primitives*:*ParallelOps*")
+    set_tests_properties(plamatrix.TensorCudaUploadedMetadata PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_INLINE_METADATA=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaStagedScatter COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaStagedScatter PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_DIRECT_SCATTER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaUnfusedScatter COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*Scatter*:*ParallelOps*IndexValidation*")
+    set_tests_properties(plamatrix.TensorCudaUnfusedScatter PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_FUSED_SCATTER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaCopiedIndexStatus COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaScatter*:*ParallelOps*:TensorCudaPool.*")
+    set_tests_properties(plamatrix.TensorCudaCopiedIndexStatus PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_MAPPED_STATUS=1;OMP_NUM_THREADS=4;PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders")
+    add_test(NAME plamatrix.TensorCudaLegacyAllocator COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*Primitives*:*TensorResidency*:*ParallelOps*:TensorCudaPool.*:TensorCudaCompaction.*:*TensorCudaScatter*")
+    set_tests_properties(plamatrix.TensorCudaLegacyAllocator PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_CUDA_POOL=1")
+endif()
+gtest_discover_tests(plamatrix_tensor_tests TEST_PREFIX plamatrix. DISCOVERY_MODE PRE_TEST
+    PROPERTIES ENVIRONMENT "PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders")
+if(PLAMATRIX_WITH_VULKAN)
+    add_test(NAME plamatrix.TensorVulkanNoInt64 COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*Primitives*:*TensorResidency*:*ParallelOps*")
+    set_tests_properties(plamatrix.TensorVulkanNoInt64 PROPERTIES ENVIRONMENT
+        "PLAMATRIX_VULKAN_SHADER_DIR=${PROJECT_BINARY_DIR}/vulkan-shaders;PLAMATRIX_VULKAN_DISABLE_SHADER_INT64=1")
+endif()
+add_dependencies(plamatrix_tests plamatrix_tensor_tests)
+
 gtest_discover_tests(plamatrix_tests
     TEST_PREFIX plamatrix.
     DISCOVERY_MODE PRE_TEST

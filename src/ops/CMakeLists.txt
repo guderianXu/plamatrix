@@ -1,0 +1,12 @@
+# Register each operator family locally instead of growing the root source list.
+include("${PROJECT_SOURCE_DIR}/cmake/PlaMatrixOperators.cmake")
+add_subdirectory(convolution)
+add_subdirectory(selection)
+add_subdirectory(candidates)
+add_subdirectory(elementwise)
+add_subdirectory(casting)
+add_subdirectory(indexing)
+add_subdirectory(reduction)
+add_subdirectory(matmul)
+add_subdirectory(linear_solve)
+add_subdirectory(batch)

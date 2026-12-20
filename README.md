@@ -9,6 +9,11 @@ PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++
 > OpenCL/Vulkan 同时覆盖基础稠密算术、通用 QR/SVD/自伴特征分解与稀疏迭代求解。
 > 各后端的支持范围见下文。
 
+动态多维数组使用 [Tensor API](docs/api/tensor-convolution.md)。通过 `<plamatrix/tensor.h>` 显式引入，
+可组合[广播、索引和归约](docs/api/tensor-primitives.md)、[特征候选收集](docs/api/tensor-candidates.md)、
+[Top-K](docs/api/tensor-selection.md) 和[批量执行](docs/api/tensor-batch.md)。
+[构建与下游验证](docs/build.md#tensor)说明如何用同一安装包编译 PlaCV 和 PlaMatch。
+
 ## 目录
 
 - [适用场景](#适用场景)

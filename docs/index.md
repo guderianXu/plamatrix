@@ -4,6 +4,13 @@
 
 PlaMatrix 是一个面向点云处理的高性能矩阵运算库。它在 CPU 侧使用 OpenMP 多线程并行，GPU 侧通过 CUDA / cuBLAS / cuSOLVER 加速，为大规模点云数据的矩阵运算提供统一接口。
 
+### Tensor
+
+- [Tensor、设备选择与卷积](api/tensor-convolution.md)
+- [基础运算和线性求解](api/tensor-primitives.md)
+- [邻域运算和掩码](api/tensor-candidates.md)
+- [Top-K](api/tensor-selection.md) 与 [TensorBatch](api/tensor-batch.md)
+
 ### 核心优势
 
 - **直观的矩阵 API**：`MatrixXd`、`Vector3d`、工厂函数和算术运算符表达常见线性代数计算

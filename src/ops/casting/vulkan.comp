@@ -1,0 +1,70 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer SourceBuffer { uint source[]; };
+layout(binding = 1, std430) buffer TargetBuffer { uint target[]; };
+layout(binding = 2, std430) buffer StatusBuffer { uint status; };
+layout(binding = 3, std430) readonly buffer Metadata { int m[]; };
+layout(push_constant) uniform Parameters { int count, source_type, target_type, phase; } p;
+#include "../elementwise/soft_int64.glsl"
+int tensorOffset(int slot, int index)
+{
+    int rank = m[0], result = m[1 + 5 * rank + slot];
+    for (int d = rank; d-- > 0;)
+    {
+        result += (index % m[1 + d]) * m[1 + (slot + 1) * rank + d];
+        index /= m[1 + d];
+    }
+    return result;
+}
+void compute(int i)
+{
+    int input_index = tensorOffset(0,i), output_index = tensorOffset(3,i);
+    uint raw = p.source_type == 3 || p.source_type == 4
+        ? (source[uint(input_index/4)] >> (uint(input_index%4)*8u)) & 255u : p.source_type == 6
+        ? (source[uint(input_index/2)] >> (uint(input_index%2)*16u)) & 65535u : source[uint(input_index)];
+    float real_value = p.source_type == 0 ? uintBitsToFloat(raw) : 0.0;
+    if (p.phase == 0)
+    {
+        float limit = p.target_type == 5 ? 2147483648.0 : 9223372036854775808.0;
+        if (isnan(real_value) || isinf(real_value) || real_value < -limit || real_value >= limit)
+            atomicOr(status,1u);
+        return;
+    }
+    uvec2 integer_value = p.source_type == 2 ? uvec2(source[uint(2*input_index)],source[uint(2*input_index+1)]) :
+        p.source_type == 5 ? softFromInt(int(raw)) : uvec2(raw,0u);
+    if (p.source_type == 0 && p.target_type != 0 && p.target_type != 3) integer_value = softFromFloat(real_value);
+    if (p.target_type == 0)
+    {
+        target[uint(output_index)] = floatBitsToUint(p.source_type == 0 ? real_value : softToFloat(integer_value));
+    }
+    else if (p.target_type == 2)
+    {
+        target[uint(2*output_index)] = integer_value.x;
+        target[uint(2*output_index+1)] = integer_value.y;
+    }
+    else if (p.target_type == 5) target[uint(output_index)] = integer_value.x;
+    else if (p.target_type == 6)
+    {
+        uint shift = uint(output_index%2)*16u;
+        atomicAnd(target[uint(output_index/2)],~(65535u << shift));
+        atomicOr(target[uint(output_index/2)],(integer_value.x & 65535u) << shift);
+    }
+    else
+    {
+        uint value = p.target_type == 3 ? uint(p.source_type == 0 ? real_value != 0.0 : !softEqual(integer_value,uvec2(0u))) :
+            integer_value.x & 255u;
+        uint shift = uint(output_index%4)*8u;
+        atomicAnd(target[uint(output_index/4)],~(255u << shift));
+        atomicOr(target[uint(output_index/4)],value << shift);
+    }
+}
+void main()
+{
+    int step = int(gl_NumWorkGroups.x)*64;
+    for (int i = int(gl_GlobalInvocationID.x); i < p.count; i += step)
+    {
+        compute(i);
+        if (p.count-i <= step) break;
+    }
+}

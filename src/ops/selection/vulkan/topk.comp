@@ -1,0 +1,106 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint x[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer Values { uint y[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Indices { uint indices[]; };
+layout(push_constant) uniform Params { uint lanes, axis, inner, k, largest, kind; } p;
+
+// Int64 values/indices are two words, avoiding a shaderInt64 device requirement.
+uvec2 readValue(uint offset)
+{
+    return p.kind == 1 ? uvec2(x[2 * offset], x[2 * offset + 1]) : uvec2(x[offset], 0);
+}
+bool better(uvec2 a, uint ia, uvec2 b, uint ib)
+{
+    if (ia == 0xffffffffu) return false;
+    if (ib == 0xffffffffu) return true;
+    if (p.kind == 1)
+    {
+        if (all(equal(a, b))) return ia < ib;
+        bool greater = a.y == b.y ? a.x > b.x : int(a.y) > int(b.y);
+        return p.largest != 0 ? greater : !greater;
+    }
+    float af = uintBitsToFloat(a.x), bf = uintBitsToFloat(b.x);
+    bool an = isnan(af), bn = isnan(bf);
+    if (an != bn) return p.largest != 0 ? an : bn;
+    if (an || af == bf) return ia < ib;
+    return p.largest != 0 ? af > bf : af < bf;
+}
+void insert(uvec2 v, uint idx, inout uvec2 a, inout uint ia, inout uvec2 b, inout uint ib)
+{
+    if (better(v, idx, a, ia))
+    {
+        b = a; ib = ia; a = v; ia = idx;
+    }
+    else if (better(v, idx, b, ib))
+    {
+        b = v; ib = idx;
+    }
+}
+void writeValue(uint offset, uvec2 value, uint index)
+{
+    if (p.kind == 1)
+    {
+        y[2 * offset] = value.x; y[2 * offset + 1] = value.y;
+    }
+    else y[offset] = value.x;
+    indices[2 * offset] = index; indices[2 * offset + 1] = 0;
+}
+
+shared uvec2 first[64], second[64];
+shared uint i1[64], i2[64];
+void main()
+{
+    if (p.k > 2)
+    {
+        for (uint lane = gl_GlobalInvocationID.x; lane < p.lanes; lane += gl_NumWorkGroups.x * 64)
+        {
+            uint start = (lane / p.inner) * p.axis * p.inner + lane % p.inner;
+            uvec2 previous = uvec2(0);
+            uint previous_index = 0xffffffffu;
+            for (uint rank = 0; rank < p.k; ++rank)
+            {
+                uvec2 best = uvec2(0);
+                uint best_index = 0xffffffffu;
+                for (uint j = 0; j < p.axis; ++j)
+                {
+                    uvec2 value = readValue(start + j * p.inner);
+                    if (rank > 0 && !better(previous, previous_index, value, j)) continue;
+                    if (better(value, j, best, best_index)) { best = value; best_index = j; }
+                }
+                uint out_index = (lane / p.inner) * p.k * p.inner + rank * p.inner + lane % p.inner;
+                writeValue(out_index, best, best_index);
+                previous = best; previous_index = best_index;
+            }
+        }
+        return;
+    }
+    uint tid = gl_LocalInvocationID.x;
+    for (uint lane = gl_WorkGroupID.x; lane < p.lanes; lane += gl_NumWorkGroups.x)
+    {
+        uvec2 a = uvec2(0), b = uvec2(0);
+        uint ia = 0xffffffffu, ib = 0xffffffffu;
+        uint start = (lane / p.inner) * p.axis * p.inner + lane % p.inner;
+        for (uint j = tid; j < p.axis; j += 64)
+            insert(readValue(start + j * p.inner), j, a, ia, b, ib);
+        first[tid] = a; second[tid] = b; i1[tid] = ia; i2[tid] = ib;
+        barrier();
+        for (uint step = 32; step > 0; step /= 2)
+        {
+            if (tid < step)
+            {
+                insert(first[tid + step], i1[tid + step], a, ia, b, ib);
+                insert(second[tid + step], i2[tid + step], a, ia, b, ib);
+                first[tid] = a; second[tid] = b; i1[tid] = ia; i2[tid] = ib;
+            }
+            barrier();
+        }
+        if (tid == 0)
+        {
+            uint out_index = (lane / p.inner) * p.k * p.inner + lane % p.inner;
+            writeValue(out_index, a, ia);
+            if (p.k == 2) writeValue(out_index + p.inner, b, ib);
+        }
+        barrier();
+    }
+}

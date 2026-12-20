@@ -4,6 +4,17 @@
 
 ---
 
+## Tensor
+
+`plamatrix::Tensor` 的运行时设备由 `plamatrix::Device` 表示。原有的
+`plamatrix::backend::v1::Device` 是矩阵后端的编译期存储标签。两者可在同一个翻译单元中使用。
+`src/tensor/` 管理形状、视图、存储及设备上下文，`src/ops/` 的各子目录负责算子实现，
+`src/nn/` 提供卷积前端。矩阵接口和 Tensor 接口使用同一 CMake 目标，按需引入各自头文件。
+
+连续 Tensor 按最后一维连续的布局解释。批量矩阵乘法使用转置恒等式将行优先输入映射到列优先 GEMM，
+支持输入批次广播。CUDA 运算使用 Tensor 上下文的流，普通同步接口在返回前等待完成。
+[TensorBatch](api/tensor-batch.md) 单独约定异步任务的生命周期和取消行为。
+
 ## 运行时资源与工作区约束
 
 GPU 内存池按设备序号分桶，并支持显式缓存字节上限。异步 GPU 到 CPU 的 DenseStorage 传输

@@ -67,6 +67,26 @@ void gemmAsync(const DenseStorage<Scalar, Device::GPU>& A,
                DenseStorage<Scalar, Device::GPU>& C,
                cudaStream_t stream = nullptr);
 
+#ifdef PLAMATRIX_WITH_CUDA
+/// Asynchronously multiply packed column-major matrices in a strided batch.
+/// Each batch occupies `stride_a`, `stride_b`, and `stride_c` scalar elements in the
+/// corresponding packed array.  Strides may be zero to broadcast an operand.  The
+/// arrays must contain at least `batch_count` matrices of shapes m x k, k x n, and
+/// m x n respectively.
+template <typename Scalar>
+void gemmStridedBatchedAsync(const Scalar* A,
+                             const Scalar* B,
+                             Scalar* C,
+                             Index m,
+                             Index k,
+                             Index n,
+                             Index batch_count,
+                             Index stride_a,
+                             Index stride_b,
+                             Index stride_c,
+                             cudaStream_t stream = nullptr);
+#endif
+
 #ifdef PLAMATRIX_NO_CUDA
 template <typename Scalar>
 DenseStorage<Scalar, Device::GPU> gemm(const DenseStorage<Scalar, Device::GPU>&,

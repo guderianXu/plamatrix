@@ -1,0 +1,83 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Weight { float w[]; };
+layout(std430, binding = 2) readonly buffer Bias { float b[]; };
+layout(std430, binding = 3) buffer Patches { float a[]; };
+layout(std430, binding = 4) buffer Product { float c[]; };
+layout(std430, binding = 5) buffer Output { float y[]; };
+layout(push_constant) uniform Parameters
+{
+    uint ih, iw, ic, oc, kh, kw, oh, ow;
+    uint sh, sw, dh, dw, ph, pw, groups;
+    uint batch, group, start, tile, inner;
+    uint has_bias, pointwise, operation;
+} p;
+shared float a_tile[8][8];
+shared float b_tile[8][8];
+
+void main()
+{
+    uint opg = p.oc / p.groups;
+    uint plane = p.oh * p.ow;
+    uint destination_base = (p.batch * p.oc + p.group * opg) * plane;
+    if (p.operation == 0u)
+    {
+        for (uint index = gl_GlobalInvocationID.x; index < p.tile * p.inner;)
+        {
+            uint k = index / p.tile, position = p.start + index % p.tile;
+            uint channel = p.batch * p.ic + p.group * (p.ic / p.groups) + k / (p.kh * p.kw);
+            uint raw_y = (position / p.ow) * p.sh + ((k / p.kw) % p.kh) * p.dh;
+            uint raw_x = (position % p.ow) * p.sw + (k % p.kw) * p.dw;
+            bool valid = raw_y >= p.ph && raw_y - p.ph < p.ih && raw_x >= p.pw && raw_x - p.pw < p.iw;
+            a[index] = valid ? x[channel * p.ih * p.iw + (raw_y - p.ph) * p.iw + raw_x - p.pw] : 0.0;
+            uint step = gl_NumWorkGroups.x * 64u;
+            if (p.tile * p.inner - index <= step) break;
+            index += step;
+        }
+    }
+    else if (p.operation == 2u)
+    {
+        for (uint index = gl_GlobalInvocationID.x; index < p.tile * opg;)
+        {
+            uint column = index / p.tile;
+            uint destination = destination_base + column * plane + p.start + index % p.tile;
+            y[destination] = p.has_bias != 0u ? c[index] + b[p.group * opg + column] : c[index];
+            uint step = gl_NumWorkGroups.x * 64u;
+            if (p.tile * opg - index <= step) break;
+            index += step;
+        }
+    }
+    else
+    {
+        uint lr = gl_LocalInvocationID.x % 8u, lc = gl_LocalInvocationID.x / 8u;
+        uint tile_rows = (p.tile - 1u) / 8u + 1u;
+        uint total_tiles = tile_rows * ((opg - 1u) / 8u + 1u);
+        for (uint block = gl_WorkGroupID.x; block < total_tiles;)
+        {
+            uint row = (block % tile_rows) * 8u + lr;
+            uint column = (block / tile_rows) * 8u + lc;
+            float sum = 0.0;
+            for (uint base = 0u; base < p.inner; base += 8u)
+            {
+                uint ak = base + lc, bk = base + lr;
+                a_tile[lc][lr] = row < p.tile && ak < p.inner
+                    ? (p.pointwise != 0u ? x[(p.batch * p.ic + p.group * (p.ic / p.groups) + ak) * plane + row]
+                                         : a[ak * p.tile + row]) : 0.0;
+                b_tile[lc][lr] = column < opg && bk < p.inner ? w[(p.group * opg + column) * p.inner + bk] : 0.0;
+                barrier();
+                for (uint k = 0u; k < 8u; ++k) sum += a_tile[k][lr] * b_tile[lc][k];
+                barrier();
+            }
+            if (row < p.tile && column < opg)
+            {
+                if (p.pointwise != 0u)
+                    y[destination_base + column * plane + row] = p.has_bias != 0u ? sum + b[p.group * opg + column] : sum;
+                else c[column * p.tile + row] = sum;
+            }
+            barrier();
+            if (total_tiles - block <= gl_NumWorkGroups.x) break;
+            block += gl_NumWorkGroups.x;
+        }
+    }
+}

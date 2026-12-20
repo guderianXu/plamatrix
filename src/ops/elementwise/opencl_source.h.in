@@ -1,0 +1,5 @@
+#pragma once
+namespace plamatrix::internal::tensorops
+{
+    inline constexpr const char* deviceSource = R"PM_DEVICE(@TENSOR_DEVICE_SOURCE@)PM_DEVICE";
+}

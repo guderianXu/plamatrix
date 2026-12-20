@@ -1,3 +1,11 @@
+# Tensor storage, operator families and neural-network frontends.
+add_subdirectory(tensor)
+add_subdirectory(ops)
+add_subdirectory(nn)
+if(PLAMATRIX_WITH_OPENCL)
+    target_include_directories(plamatrix PRIVATE "${PROJECT_BINARY_DIR}/generated")
+endif()
+
 # ---- CPU sources (always compiled) ----
 target_sources(plamatrix PRIVATE
     core/event.cpp

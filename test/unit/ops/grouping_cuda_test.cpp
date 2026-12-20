@@ -72,12 +72,6 @@ namespace plamatrix::internal
             const auto values = makeVector<Index>({20, 10, 11, 30}).toGpu();
             const auto offsets = makeVector<Index>({0, 2, 4}).toGpu();
 
-            auto sorted = sortByKeyAsync(keys, values, workspace, stream.get());
-            auto runs = runLengthEncodeAsync(sorted.keys, workspace, stream.get());
-            auto reduced =
-                reduceByKeyAsync(sorted.keys, sorted.values, GroupReduction::Maximum, workspace, stream.get());
-            auto segmented = segmentedReduceAsync(sorted.values, offsets, GroupReduction::Sum, workspace, stream.get());
-
             DenseStorage<Index, Device::GPU> reused_keys(4, 1);
             DenseStorage<Index, Device::GPU> reused_values(4, 1);
             DenseStorage<Index, Device::GPU> reused_unique(4, 1);
@@ -85,6 +79,16 @@ namespace plamatrix::internal
             DenseStorage<Index, Device::GPU> reused_run_count(1, 1);
             DenseStorage<Index, Device::GPU> reused_aggregates(4, 1);
             DenseStorage<Index, Device::GPU> reused_segmented(2, 1);
+            // Input uploads and zero initialization use the default stream. Finish setup before
+            // enqueuing the entire sequence on an independent non-blocking stream.
+            PLAMATRIX_CHECK_CUDA(cudaStreamSynchronize(nullptr));
+
+            auto sorted = sortByKeyAsync(keys, values, workspace, stream.get());
+            auto runs = runLengthEncodeAsync(sorted.keys, workspace, stream.get());
+            auto reduced =
+                reduceByKeyAsync(sorted.keys, sorted.values, GroupReduction::Maximum, workspace, stream.get());
+            auto segmented = segmentedReduceAsync(sorted.values, offsets, GroupReduction::Sum, workspace, stream.get());
+
             sortByKeyAsync(keys, values, reused_keys, reused_values, workspace, stream.get());
             runLengthEncodeAsync(reused_keys, reused_unique, reused_counts, reused_run_count, workspace, stream.get());
             reduceByKeyAsync(reused_keys,

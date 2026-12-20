@@ -1,0 +1,154 @@
+#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer A { uint a[]; };
+layout(set=0,binding=1,std430) readonly buffer B { uint b[]; };
+layout(set=0,binding=2,std430) buffer Out { uint o[]; };
+layout(set=0,binding=3,std430) buffer Prefix { uint prefix[]; };
+layout(set=0,binding=4,std430) buffer Sums { uint sums[]; };
+layout(set=0,binding=5,std430) buffer Count { uint selected_count[]; };
+layout(push_constant) uniform Params {
+    uint operation,n,na,nb,predicate,kind,rank;
+    uint input_size[3],output_size[3],window[3],stride[3],padding[3],dilation[3];
+    uint flags,threshold_lo,threshold_hi,fill_lo,fill_hi;
+} p;
+uvec2 readA(uint i)
+{
+    if(p.kind==3) return uvec2((a[i/4]>>((i%4)*8))&255,0);
+    return p.kind==2 ? uvec2(a[2*i],a[2*i+1]) : uvec2(a[i],0);
+}
+uvec2 readB(uint i)
+{
+    if(p.kind==3) return uvec2((b[i/4]>>((i%4)*8))&255,0);
+    return p.kind==2 ? uvec2(b[2*i],b[2*i+1]) : uvec2(b[i],0);
+}
+bool truth(uvec2 v)
+{
+    return p.kind==0 ? uintBitsToFloat(v.x)!=0 : any(notEqual(v,uvec2(0)));
+}
+bool evaluate(uvec2 av,uvec2 bv)
+{
+    if(p.predicate==6) return truth(av)&&truth(bv);
+    if(p.predicate==7) return truth(av)||truth(bv);
+    if(p.predicate==8) return !truth(av);
+    if(p.kind==0)
+    {
+        float x=uintBitsToFloat(av.x),y=uintBitsToFloat(bv.x);
+        if(p.predicate==0) return x==y; if(p.predicate==1) return x!=y;
+        if(p.predicate==2) return x>y; if(p.predicate==3) return x>=y;
+        if(p.predicate==4) return x<y; return x<=y;
+    }
+    bool same=all(equal(av,bv));
+    bool greater=av.y==bv.y ? av.x>bv.x : int(av.y)>int(bv.y);
+    if(p.predicate==0) return same; if(p.predicate==1) return !same;
+    if(p.predicate==2) return !same&&greater; if(p.predicate==3) return same||greater;
+    if(p.predicate==4) return !same&&!greater; return same||!greater;
+}
+bool finiteValue(float v) { return !isnan(v)&&!isinf(v); }
+float neighbor(uint index)
+{
+    uint pos[3]; uint remaining=index;
+    for(int d=2;d>=0;--d) { pos[d]=remaining%p.output_size[d]; remaining/=p.output_size[d]; }
+    uint volume=p.input_size[0]*p.input_size[1]*p.input_size[2];
+    float center=0,best=uintBitsToFloat(0xff800000u);
+    bool extrema=(p.flags&1)!=0,strict=(p.flags&2)!=0,border=(p.flags&4)!=0;
+    bool maximum=(p.flags&8)!=0,minimum=(p.flags&16)!=0;
+    if(extrema)
+    {
+        for(int d=0;d<3;++d)
+            if(border&&(pos[d]<p.window[d]/2||int(pos[d])>=int(p.input_size[d])-int(p.window[d]/2))) return 0;
+        center=uintBitsToFloat(a[remaining*volume+(pos[0]*p.input_size[1]+pos[1])*p.input_size[2]+pos[2]]);
+        if(!finiteValue(center)||abs(center)<uintBitsToFloat(p.threshold_lo)) return 0;
+    }
+    for(uint z=0;z<p.window[0];++z)
+    for(uint y=0;y<p.window[1];++y)
+    for(uint x=0;x<p.window[2];++x)
+    {
+        int iz=int(pos[0]*p.stride[0])-int(p.padding[0])+int(z*p.dilation[0]);
+        int iy=int(pos[1]*p.stride[1])-int(p.padding[1])+int(y*p.dilation[1]);
+        int ix=int(pos[2]*p.stride[2])-int(p.padding[2])+int(x*p.dilation[2]);
+        if(iz<0||iy<0||ix<0||iz>=p.input_size[0]||iy>=p.input_size[1]||ix>=p.input_size[2]) continue;
+        if(extrema&&iz==pos[0]&&iy==pos[1]&&ix==pos[2]) continue;
+        float v=uintBitsToFloat(a[remaining*volume+(uint(iz)*p.input_size[1]+uint(iy))*p.input_size[2]+uint(ix)]);
+        if(extrema)
+        {
+            if(!finiteValue(v)) return 0;
+            maximum=maximum&&(strict?center>v:center>=v);
+            minimum=minimum&&(strict?center<v:center<=v);
+        }
+        else if(isnan(v)||v>best) best=v;
+    }
+    return extrema?float(maximum||minimum):best;
+}
+shared uint scan[64];
+void main()
+{
+    uint tid=gl_LocalInvocationID.x;
+    if(p.operation==2)
+    {
+        for(uint group=gl_WorkGroupID.x;group<(p.n+63)/64;group+=gl_NumWorkGroups.x)
+        {
+            uint i=group*64+tid;
+            uint keep=i<p.n&&((a[i/4]>>((i%4)*8))&255)!=0 ? 1:0;
+            scan[tid]=keep; barrier();
+            for(uint step=1;step<64;step*=2)
+            {
+                uint v=scan[tid]+(tid>=step?scan[tid-step]:0);
+                barrier(); scan[tid]=v; barrier();
+            }
+            if(i<p.n) { prefix[i]=scan[tid]-keep; o[2*i]=0xffffffffu; o[2*i+1]=0xffffffffu; }
+            if(tid==63) sums[group]=scan[63];
+            barrier();
+        }
+        return;
+    }
+    if(p.operation==5)
+    {
+        if(gl_GlobalInvocationID.x==0)
+        {
+            uint total=0;
+            for(uint i=0;i<(p.n+63)/64;++i) { uint v=sums[i]; sums[i]=total; total+=v; }
+            selected_count[0]=total; selected_count[1]=0;
+        }
+        return;
+    }
+    bool packed=p.operation==0||(p.operation==1&&(p.flags&1)!=0)||(p.operation==3&&p.kind==3);
+    uint work=packed?(p.n+3)/4:p.n;
+    for(uint q=gl_GlobalInvocationID.x;q<work;q+=gl_NumWorkGroups.x*64)
+    {
+        if(packed)
+        {
+            uint word=0;
+            for(uint j=0;j<4;++j)
+            {
+                uint i=q*4+j; if(i>=p.n) continue;
+                bool v=false;
+                if(p.operation==0) v=evaluate(readA(p.na==1?0:i),readB(p.nb==1?0:i));
+                else if(p.operation==1) v=neighbor(i)!=0;
+                else if(int(b[2*i+1])>=0) v=truth(readA(b[2*i]));
+                word|=uint(v)<<(j*8);
+            }
+            o[q]=word;
+        }
+        else if(p.operation==1) o[q]=floatBitsToUint(neighbor(q));
+        else if(p.operation==6)
+        {
+            if(((a[q/4]>>((q%4)*8))&255)!=0)
+            {
+                uint out_index=prefix[q]+sums[q/64]; o[2*out_index]=q; o[2*out_index+1]=0;
+            }
+        }
+        else if(p.operation==3)
+        {
+            uvec2 v=int(b[2*q+1])>=0?readA(b[2*q]):uvec2(p.fill_lo,p.fill_hi);
+            if(p.kind==2) { o[2*q]=v.x; o[2*q+1]=v.y; } else o[q]=v.x;
+        }
+        else if(p.operation==4)
+        {
+            uint row=q/p.rank,axis=q%p.rank;
+            bool valid=row<p.na&&int(a[2*row+1])>=0;
+            uint value=valid?a[2*row]:0;
+            for(uint d=p.rank;d>axis+1;--d) if(valid) value/=b[2*(d-1)];
+            o[2*q]=valid?value%b[2*axis]:p.fill_lo; o[2*q+1]=valid?0:p.fill_hi;
+        }
+    }
+}
