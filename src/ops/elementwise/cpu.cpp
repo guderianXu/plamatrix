@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <omp.h>
 
 #include "linear.h"
 
@@ -54,6 +55,25 @@ namespace plamatrix::internal::tensorops
                 }
             }
         }
+        template <typename T> void solveBatch(Task& t)
+        {
+            const auto n = t.parameters.args[0], rhs = t.parameters.args[1];
+            const auto count = t.parameters.count;
+            auto* a = t.a.data_ptr<T>();
+            auto* out = t.out.data_ptr<T>();
+            auto* info = t.aux.data_ptr<std::int32_t>();
+            const bool parallel = count > 1 && !omp_in_parallel() &&
+                                  (count >= 4096 || n >= 32 || (count >= 32 && n >= 8));
+            if (parallel)
+            {
+                const int threads = static_cast<int>(std::min<Index>(count, omp_get_max_threads()));
+#pragma omp parallel for schedule(static) num_threads(threads)
+                for (Index i = 0; i < count; ++i) solveOne(a, out, info, i, n, rhs);
+            }
+            else
+                for (Index i = 0; i < count; ++i) solveOne(a, out, info, i, n, rhs);
+        }
+
         template <typename T> void execute(Task& t)
         {
             LinearPlan plan;
@@ -76,6 +96,11 @@ namespace plamatrix::internal::tensorops
     void cpu(Task& t)
     {
         if (t.parameters.kind == Kind::Reduce) return reduceCpu(t);
+        if (t.parameters.kind == Kind::Solve)
+        {
+            if (t.a.dtype() == kFloat32) return solveBatch<float>(t);
+            return solveBatch<double>(t);
+        }
         if (t.parameters.kind == Kind::Scatter) return scatterCpu(t);
         if (gatherCpu(t)) return;
         switch (t.a.dtype())

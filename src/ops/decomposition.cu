@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <sstream>
 #include <stdexcept>
 #include <limits>
@@ -187,194 +188,102 @@ svd(const DenseStorage<double, Device::GPU>&);
 namespace
 {
 
+// geqrf stores Householder vectors below R's diagonal. Move them to the
+// full Q workspace before clearing those same entries in R. Columns beyond
+// min(m,n) of a wide R are entirely above the diagonal and stay untouched.
+template <typename Scalar>
+__global__ void splitQr(Scalar* factors, Scalar* q, Index rows, Index columns)
+{
+    for (Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x; i < rows * rows;
+         i += static_cast<Index>(gridDim.x) * blockDim.x)
+    {
+        const Index row = i % rows, column = i / rows;
+        if (column < columns)
+        {
+            q[i] = factors[i];
+            if (row > column) factors[i] = Scalar(0);
+        }
+        else q[i] = row == column ? Scalar(1) : Scalar(0);
+    }
+}
+
+template <typename Scalar>
+__global__ void reverseEigenvalues(Scalar* values, Index n)
+{
+    for (Index i = static_cast<Index>(blockIdx.x) * blockDim.x + threadIdx.x; i < n / 2;
+         i += static_cast<Index>(gridDim.x) * blockDim.x)
+    {
+        const Scalar value = values[i];
+        values[i] = values[n - 1 - i];
+        values[n - 1 - i] = value;
+    }
+}
+
+unsigned decompositionBlocks(Index count)
+{
+    return static_cast<unsigned>(std::min<Index>((count - 1) / 256 + 1, 65535));
+}
+
+void checkQrStatus(int* status, const char* operation)
+{
+    int info = 0;
+    PLAMATRIX_CHECK_CUDA(cudaMemcpy(&info, status, sizeof(info), cudaMemcpyDeviceToHost));
+    if (info != 0)
+    {
+        std::ostringstream message;
+        message << "QR: " << operation << " returned info=" << info;
+        throw std::runtime_error(message.str());
+    }
+}
+
 template <typename Scalar>
 std::tuple<DenseStorage<Scalar, Device::GPU>, DenseStorage<Scalar, Device::GPU>>
 qrGpuImpl(const DenseStorage<Scalar, Device::GPU>& A)
 {
-    Index m = A.rows();
-    Index n = A.cols();
-
-    if (m == 0 || n == 0)
-    {
-        throw std::runtime_error("QR: input matrix has zero dimensions");
-    }
-
-    cusolverDnHandle_t handle = getCusolverHandle();
-
-    int m_int = checkedCusolverInt(m, "QR m");
-    int n_int = checkedCusolverInt(n, "QR n");
-    int lda   = m_int;
-    int min_mn = (m_int < n_int) ? m_int : n_int;
-
-    // Copy A to device (geqrf overwrites A)
-    DenseStorage<Scalar, Device::GPU> R(m, n);
-    PLAMATRIX_CHECK_CUDA(
-        cudaMemcpy(R.data(), A.data(),
-                   static_cast<std::size_t>(m * n) * sizeof(Scalar),
-                   cudaMemcpyDeviceToDevice));
-
-    // Allocate tau on GPU
-    Scalar* d_tau = nullptr;
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_tau, static_cast<std::size_t>(min_mn) * sizeof(Scalar)));
-
-    // Query workspace size for geqrf
-    int lwork = 0;
+    const Index m = A.rows(), n = A.cols();
+    if (!m || !n) throw std::runtime_error("QR: input matrix has zero dimensions");
+    const int rows = checkedCusolverInt(m, "QR m"), cols = checkedCusolverInt(n, "QR n");
+    const int k = std::min(rows, cols);
+    const auto handle = getCusolverHandle();
+    auto r = DenseStorage<Scalar, Device::GPU>::uninitialized(m, n);
+    auto q = DenseStorage<Scalar, Device::GPU>::uninitialized(m, m);
+    detail::CudaBuffer tau_buffer(static_cast<std::size_t>(k) * sizeof(Scalar));
+    detail::CudaBuffer status_buffer(sizeof(int));
+    auto* tau = tau_buffer.as<Scalar>();
+    auto* status = status_buffer.as<int>();
+    int factor_size = 0, generate_size = 0;
     if constexpr (std::is_same_v<Scalar, float>)
     {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnSgeqrf_bufferSize(handle, m_int, n_int, R.data(), lda, &lwork));
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnSgeqrf_bufferSize(handle, rows, cols, r.data(), rows, &factor_size));
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnSorgqr_bufferSize(handle, rows, rows, k, q.data(), rows,
+                                                            tau, &generate_size));
     }
     else
     {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnDgeqrf_bufferSize(handle, m_int, n_int, R.data(), lda, &lwork));
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDgeqrf_bufferSize(handle, rows, cols, r.data(), rows, &factor_size));
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDorgqr_bufferSize(handle, rows, rows, k, q.data(), rows,
+                                                            tau, &generate_size));
     }
-
-    // Allocate workspace and dev_info
-    Scalar* d_work = nullptr;
-    int* d_dev_info = nullptr;
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_work, static_cast<std::size_t>(lwork) * sizeof(Scalar)));
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_dev_info, sizeof(int)));
-
-    // Call geqrf
+    if (factor_size < 0 || generate_size < 0) throw std::overflow_error("QR: invalid workspace size");
+    const int size = std::max(factor_size, generate_size);
+    detail::CudaBuffer workspace(static_cast<std::size_t>(size) * sizeof(Scalar));
+    auto* work = workspace.as<Scalar>();
+    PLAMATRIX_CHECK_CUDA(cudaMemcpy(r.data(), A.data(), static_cast<std::size_t>(m * n) * sizeof(Scalar),
+                                   cudaMemcpyDeviceToDevice));
     if constexpr (std::is_same_v<Scalar, float>)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnSgeqrf(handle, m_int, n_int, R.data(), lda, d_tau,
-                             d_work, lwork, d_dev_info));
-    }
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnSgeqrf(handle, rows, cols, r.data(), rows, tau, work, size, status));
     else
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnDgeqrf(handle, m_int, n_int, R.data(), lda, d_tau,
-                             d_work, lwork, d_dev_info));
-    }
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDgeqrf(handle, rows, cols, r.data(), rows, tau, work, size, status));
+    checkQrStatus(status, "geqrf");
 
-    // Check dev_info
-    int host_dev_info = 0;
-    PLAMATRIX_CHECK_CUDA(cudaMemcpy(&host_dev_info, d_dev_info, sizeof(int), cudaMemcpyDeviceToHost));
-    if (host_dev_info < 0)
-    {
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_work));
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_dev_info));
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_tau));
-        std::ostringstream oss;
-        oss << "QR: invalid argument at parameter " << -host_dev_info;
-        throw std::runtime_error(oss.str());
-    }
-
-    // Extract Q: use orgqr
-    // Need a copy of R with the upper triangular part for Q generation
-    // orgqr takes: (m, n, k, A, lda, tau, work, lwork, devInfo)
-    // where k = min(m, n), and A contains the QR factors on input
-    // On output, A contains Q (first k columns are orthonormal)
-
-    // Allocate Q matrix: copy of R, then orgqr fills it with Q
-    DenseStorage<Scalar, Device::GPU> Q_full(m, m);
-    // Copy the first n columns from R to Q_full (orgqr works on the input matrix)
-    // For m > n, we need to pad Q to m x m dimensions
-    // Easy approach: create m x m matrix, set to identity, copy R's first n cols
-    // Actually, orgqr with (m, m, m, ...) should work fine for generating full m×m Q
-
-    // Zero out Q_full first (set to identity)
-    PLAMATRIX_CHECK_CUDA(
-        cudaMemset(Q_full.data(), 0, static_cast<std::size_t>(m * m) * sizeof(Scalar)));
-    // Set diagonal to 1 (CPU side for simplicity)
-    {
-        DenseStorage<Scalar, Device::CPU> Q_cpu(m, m);
-        for (Index i = 0; i < m; ++i)
-        {
-            Q_cpu(i, i) = Scalar(1);
-        }
-        PLAMATRIX_CHECK_CUDA(
-            cudaMemcpy(Q_full.data(), Q_cpu.data(),
-                       static_cast<std::size_t>(m * m) * sizeof(Scalar),
-                       cudaMemcpyHostToDevice));
-    }
-
-    // Copy the Householder vectors from R into the columns accepted by orgqr.
-    for (Index j = 0; j < static_cast<Index>(min_mn); ++j)
-    {
-        PLAMATRIX_CHECK_CUDA(
-            cudaMemcpy(Q_full.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(m),
-                       R.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(m),
-                       static_cast<std::size_t>(m) * sizeof(Scalar),
-                       cudaMemcpyDeviceToDevice));
-    }
-
-    // Query workspace size for orgqr
-    int lwork_orgqr = 0;
+    splitQr<<<decompositionBlocks(m * m), 256>>>(r.data(), q.data(), m, n);
+    PLAMATRIX_CHECK_CUDA(cudaGetLastError());
     if constexpr (std::is_same_v<Scalar, float>)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnSorgqr_bufferSize(handle, m_int, m_int, min_mn,
-                                        Q_full.data(), m_int, d_tau, &lwork_orgqr));
-    }
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnSorgqr(handle, rows, rows, k, q.data(), rows, tau, work, size, status));
     else
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnDorgqr_bufferSize(handle, m_int, m_int, min_mn,
-                                        Q_full.data(), m_int, d_tau, &lwork_orgqr));
-    }
-
-    // Allocate orgqr workspace
-    Scalar* d_work_orgqr = nullptr;
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_work_orgqr, static_cast<std::size_t>(lwork_orgqr) * sizeof(Scalar)));
-
-    // Call orgqr
-    if constexpr (std::is_same_v<Scalar, float>)
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnSorgqr(handle, m_int, m_int, min_mn,
-                             Q_full.data(), m_int, d_tau,
-                             d_work_orgqr, lwork_orgqr, d_dev_info));
-    }
-    else
-    {
-        PLAMATRIX_CHECK_CUSOLVER(
-            cusolverDnDorgqr(handle, m_int, m_int, min_mn,
-                             Q_full.data(), m_int, d_tau,
-                             d_work_orgqr, lwork_orgqr, d_dev_info));
-    }
-
-    // Check orgqr dev_info
-    PLAMATRIX_CHECK_CUDA(cudaMemcpy(&host_dev_info, d_dev_info, sizeof(int), cudaMemcpyDeviceToHost));
-    if (host_dev_info < 0)
-    {
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_work));
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_dev_info));
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_tau));
-        PLAMATRIX_CHECK_CUDA(cudaFree(d_work_orgqr));
-        std::ostringstream oss;
-        oss << "QR orgqr: invalid argument at parameter " << -host_dev_info;
-        throw std::runtime_error(oss.str());
-    }
-
-    // Zero out sub-diagonal elements of R to get clean upper triangular
-    // We do this on CPU for simplicity since R stays on GPU
-    // Start with a zero matrix and copy upper triangular part
-    DenseStorage<Scalar, Device::GPU> R_clean(m, n);
-    PLAMATRIX_CHECK_CUDA(
-        cudaMemset(R_clean.data(), 0, static_cast<std::size_t>(m * n) * sizeof(Scalar)));
-
-    // Copy upper triangular part (column by column)
-    for (Index j = 0; j < n; ++j)
-    {
-        Index copy_len = (j + 1 < m) ? (j + 1) : m;
-        PLAMATRIX_CHECK_CUDA(
-            cudaMemcpy(R_clean.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(m),
-                       R.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(m),
-                       static_cast<std::size_t>(copy_len) * sizeof(Scalar),
-                       cudaMemcpyDeviceToDevice));
-    }
-
-    // Free resources
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_work));
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_dev_info));
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_tau));
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_work_orgqr));
-
-    return {std::move(Q_full), std::move(R_clean)};
+        PLAMATRIX_CHECK_CUSOLVER(cusolverDnDorgqr(handle, rows, rows, k, q.data(), rows, tau, work, size, status));
+    checkQrStatus(status, "orgqr");
+    return {std::move(q), std::move(r)};
 }
 
 template <typename Scalar>
@@ -402,10 +311,10 @@ DenseStorage<Scalar, Device::GPU> eighGpuImpl(const DenseStorage<Scalar, Device:
     cublasFillMode_t uplo = CUBLAS_FILL_MODE_LOWER;
 
     // Allocate eigenvalue array on GPU
-    DenseStorage<Scalar, Device::GPU> eigvals_gpu(n, 1);
+    auto eigvals_gpu = DenseStorage<Scalar, Device::GPU>::uninitialized(n, 1);
 
     // Copy A to GPU work matrix (syevd overwrites A)
-    DenseStorage<Scalar, Device::GPU> A_work(n, n);
+    auto A_work = DenseStorage<Scalar, Device::GPU>::uninitialized(n, n);
     PLAMATRIX_CHECK_CUDA(
         cudaMemcpy(A_work.data(), A.data(),
                    static_cast<std::size_t>(n * n) * sizeof(Scalar),
@@ -428,11 +337,11 @@ DenseStorage<Scalar, Device::GPU> eighGpuImpl(const DenseStorage<Scalar, Device:
                                         eigvals_gpu.data(), &lwork));
     }
 
-    // Allocate workspace and dev_info
-    Scalar* d_work = nullptr;
-    int* d_dev_info = nullptr;
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_work, static_cast<std::size_t>(lwork) * sizeof(Scalar)));
-    PLAMATRIX_CHECK_CUDA(cudaMalloc(&d_dev_info, sizeof(int)));
+    if (lwork < 0) throw std::overflow_error("Eigh: invalid workspace size");
+    detail::CudaBuffer workspace(static_cast<std::size_t>(lwork) * sizeof(Scalar));
+    detail::CudaBuffer status(sizeof(int));
+    auto* d_work = workspace.as<Scalar>();
+    auto* d_dev_info = status.as<int>();
 
     // Call syevd
     if constexpr (std::is_same_v<Scalar, float>)
@@ -456,9 +365,6 @@ DenseStorage<Scalar, Device::GPU> eighGpuImpl(const DenseStorage<Scalar, Device:
     int host_dev_info = 0;
     PLAMATRIX_CHECK_CUDA(cudaMemcpy(&host_dev_info, d_dev_info, sizeof(int), cudaMemcpyDeviceToHost));
 
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_work));
-    PLAMATRIX_CHECK_CUDA(cudaFree(d_dev_info));
-
     if (host_dev_info < 0)
     {
         std::ostringstream oss;
@@ -472,37 +378,13 @@ DenseStorage<Scalar, Device::GPU> eighGpuImpl(const DenseStorage<Scalar, Device:
         throw std::runtime_error(oss.str());
     }
 
-    // cuSOLVER returns eigenvalues in ascending order; sort to descending
+    // Only the values-only API promises descending order. The paired
+    // decomposition below retains cuSOLVER's original eigenvector ordering.
+    if (n > 1)
     {
-        DenseStorage<Scalar, Device::CPU> eigvals_cpu(n, 1);
-        PLAMATRIX_CHECK_CUDA(
-            cudaMemcpy(eigvals_cpu.data(), eigvals_gpu.data(),
-                       static_cast<std::size_t>(n) * sizeof(Scalar),
-                       cudaMemcpyDeviceToHost));
-
-        // Sort descending in-place
-        for (Index i = 0; i < n - 1; ++i)
-        {
-            Index max_idx = i;
-            for (Index j = i + 1; j < n; ++j)
-            {
-                if (eigvals_cpu(j, 0) > eigvals_cpu(max_idx, 0))
-                {
-                    max_idx = j;
-                }
-            }
-            if (max_idx != i)
-            {
-                Scalar tmp = eigvals_cpu(i, 0);
-                eigvals_cpu(i, 0) = eigvals_cpu(max_idx, 0);
-                eigvals_cpu(max_idx, 0) = tmp;
-            }
-        }
-
-        PLAMATRIX_CHECK_CUDA(
-            cudaMemcpy(eigvals_gpu.data(), eigvals_cpu.data(),
-                       static_cast<std::size_t>(n) * sizeof(Scalar),
-                       cudaMemcpyHostToDevice));
+        reverseEigenvalues<<<decompositionBlocks(n / 2), 256>>>(eigvals_gpu.data(), n);
+        PLAMATRIX_CHECK_CUDA(cudaGetLastError());
+        PLAMATRIX_CHECK_CUDA(cudaStreamSynchronize(nullptr));
     }
 
     return eigvals_gpu;

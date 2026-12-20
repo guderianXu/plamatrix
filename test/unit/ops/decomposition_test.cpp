@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -627,6 +628,104 @@ TEST(Eigh, symmetric_2x2_Gpu)
     // Check values: λ₁ = 3, λ₂ = 1
     EXPECT_NEAR(eigvals(0, 0), 3.0, 1e-6);
     EXPECT_NEAR(eigvals(1, 0), 1.0, 1e-6);
+}
+
+template <typename T>
+void checkCudaQr()
+{
+    for (const auto& shape : {std::pair<int, int>{37, 9}, {9, 37}, {17, 17}, {1, 7}, {7, 1}})
+    {
+        const auto [m, n] = shape;
+        SCOPED_TRACE(::testing::Message() << m << "x" << n);
+        DenseStorage<T, Device::CPU> a(m, n);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < m; ++i)
+                a(i, j) = T(((7 * i + 3 * j) % 19 - 9) / 16.0 + (i == j ? 2.0 : 0.0));
+        if (m == n)
+            for (int i = 0; i < m; ++i) a(i, n - 1) = a(i, 0);
+        const auto input = a.toGpu();
+        const auto [qg, rg] = qr(input);
+        const auto q = qg.toCpu(), r = rg.toCpu(), copy = input.toCpu();
+        ASSERT_EQ(q.rows(), m);
+        ASSERT_EQ(q.cols(), m);
+        ASSERT_EQ(r.rows(), m);
+        ASSERT_EQ(r.cols(), n);
+        double norm = 0, residual = 0, orthogonal = 0;
+        for (int i = 0; i < m; ++i)
+        {
+            for (int j = 0; j < n; ++j)
+            {
+                EXPECT_EQ(copy(i, j), a(i, j));
+                if (i > j) EXPECT_EQ(r(i, j), 0);
+                double error = -a(i, j);
+                for (int k = 0; k < m; ++k) error += double(q(i, k)) * r(k, j);
+                norm += double(a(i, j)) * a(i, j);
+                residual += error * error;
+            }
+            for (int j = 0; j < m; ++j)
+            {
+                double error = i == j ? -1.0 : 0.0;
+                for (int k = 0; k < m; ++k) error += double(q(k, i)) * q(k, j);
+                orthogonal += error * error;
+            }
+        }
+        const double tolerance = 64 * std::numeric_limits<T>::epsilon();
+        EXPECT_LT(std::sqrt(residual / norm), tolerance);
+        EXPECT_LT(std::sqrt(orthogonal / m), tolerance);
+    }
+}
+
+template <typename T>
+void checkCudaSpectrum()
+{
+    for (int n : {1, 17, 32})
+    {
+        // Repeated 2x2 blocks with eigenvalues -3, 1 and an optional unpaired zero.
+        DenseStorage<T, Device::CPU> a(n, n);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                a(i, j) = i / 2 != j / 2 ? 0 : i != j ? 2 : (i ^ 1) >= n ? 0 : -1;
+        const auto input = a.toGpu();
+        const auto spectrum = eigh(input).toCpu();
+        const auto [vg, dg] = eighDecomposition(input);
+        const auto v = vg.toCpu(), d = dg.toCpu(), copy = input.toCpu();
+        ASSERT_EQ(spectrum.rows(), n);
+        ASSERT_EQ(spectrum.cols(), 1);
+        const double tolerance = 64 * std::numeric_limits<T>::epsilon();
+        for (int j = 0; j < n; ++j)
+        {
+            const double expected = j < n / 2 ? 1 : j >= n - n / 2 ? -3 : 0;
+            EXPECT_NEAR(spectrum(j, 0), expected, tolerance);
+            EXPECT_NEAR(d(n - j - 1, 0), expected, tolerance);
+            for (int i = 0; i < n; ++i)
+            {
+                EXPECT_EQ(copy(i, j), a(i, j));
+                double value = 0;
+                for (int k = 0; k < n; ++k) value += double(a(i, k)) * v(k, j);
+                EXPECT_NEAR(value, double(d(j, 0)) * v(i, j), tolerance);
+            }
+        }
+    }
+}
+
+TEST(QR, FullRectangularAndRankDeficientGpu)
+{
+#ifdef PLAMATRIX_USE_FLOAT
+    checkCudaQr<float>();
+#endif
+#ifdef PLAMATRIX_USE_DOUBLE
+    checkCudaQr<double>();
+#endif
+}
+
+TEST(Eigh, RepeatedSpectrumAndEigenpairResidualGpu)
+{
+#ifdef PLAMATRIX_USE_FLOAT
+    checkCudaSpectrum<float>();
+#endif
+#ifdef PLAMATRIX_USE_DOUBLE
+    checkCudaSpectrum<double>();
+#endif
 }
 #endif
 

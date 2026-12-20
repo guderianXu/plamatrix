@@ -458,9 +458,10 @@ cusolverDnSgesvd(handle, 'A', 'A', m, n, A_copy, lda, S, U, ldu, Vt, ldvt,
 
 #### GPU：cuSOLVER geqrf + orgqr (`decomposition.cu`)
 
-- **geqrf**：计算 QR 分解（同 CPU Householder 原理，GPU 优化版本）
-- **orgqr**：从反射向量显式构建正交矩阵 Q
-- **限制**：当 `m > n`（矩形矩阵，行 > 列），orgqr 以 `k = min(m,n)` 调用，只有前 k 列形成标准正交基。剩余 `m-k` 列保持为单位向量，不是正交完备。这是 cuSOLVER 的行为限制。
+- `geqrf` 在输入的设备副本上生成 Householder 反射向量和上三角因子。
+- `splitQr` 在同一个设备内核中复制前 `min(m,n)` 列到 Q，补齐单位阵列，并将原副本的严格下三角清零得到 R。
+- `orgqr(m,m,min(m,n))` 生成完整的正交矩阵 Q，输出形状为 `m×m` 和 `m×n`。
+  两个 cuSOLVER 调用共享较大的工作区。高瘦矩阵仍需为完整 Q 分配平方级显存。
 
 ### 5.3 对称特征值 (Eigh)
 
@@ -480,7 +481,8 @@ cusolverDnSsyevd(handle, CUSOLVER_EIG_MODE_NOVECTOR, CUBLAS_FILL_MODE_LOWER,
 - `NOVECTOR`：只求特征值，不求特征向量（点云协方差 PCA 场景只需特征值）
 - `LOWER`：只引用下三角（矩阵是对称的）
 - syevd 使用分治算法 (divide-and-conquer)，比 QR iteration 更快
-- **注意**：cuSOLVER 返回特征值 **升序**。代码在 CPU 侧做选择排序翻转为降序，便于 CPU/GPU 结果对照
+- `eigh` 在设备端成对交换升序特征值，按降序返回。只将求解状态传回主机检查。
+- `eighDecomposition` 保持 cuSOLVER 的升序，特征向量的列与特征值一一对应。
 
 ---
 

@@ -454,6 +454,23 @@ ctest --test-dir plamatch/build/tensor -V
 每项预热 3 次后统计 31 次同步调用的中位数和 P95，单位为微秒。
 输出包含 Top-K、排序索引、前缀和、前缀最大值和中位数。
 
+### 批量线性代数基准
+
+同时开启 `PLAMATRIX_BUILD_BENCHMARKS`、`PLAMATRIX_USE_FLOAT` 和 `PLAMATRIX_USE_DOUBLE` 后运行
+
+```bash
+cmake --build build --target plamatrix_tensor_linalg_benchmark
+./build/benchmark/plamatrix_tensor_linalg_benchmark cpu
+./build/benchmark/plamatrix_tensor_linalg_benchmark cuda
+./build/benchmark/plamatrix_tensor_linalg_benchmark decomp
+```
+
+`cpu` 测量 Float32 批量乘法与求解，`cuda` 测量 Float32 求解，`decomp` 测量 CUDA Float64 完整 QR 和对称特征值。
+后两种模式需要 CUDA 设备。输入预先驻留，预热 3 次后统计 31 次同步调用，CSV 给出中位数和 P95（微秒）。
+`shared` 表示广播单个左操作数。CPU 对比时固定 `OMP_NUM_THREADS`。用
+`plamatrix_tensor_tests --gtest_filter=*TensorLinalgBatch*` 和
+`plamatrix_tests --gtest_filter=QR.*:Eigh.*` 核验数值与输出形状。
+
 ### 距离、批处理和异步传输
 
 沿用上面的构建目录，在四个库的父目录中执行。CPU-only 构建会跳过 CUDA 专项。

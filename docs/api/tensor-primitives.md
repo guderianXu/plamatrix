@@ -233,8 +233,11 @@ bitwise_xor/and 支持 Bool 和整数，移位要求整数。对于越界或负�
 `matmul(input, other)` / `input.matmul(other)` 接受同 dtype 的非 Bool 数值 Tensor。
 支持向量点积、矩阵×向量、向量×矩阵以及矩阵乘法；前导 batch 轴广播，收缩轴必须相等。
 点积返回标量，空收缩轴输出零。不自动提升不同 dtype。
-CPU 浮点复用现有 CPU GEMM，CUDA 浮点复用已有 cuBLAS strided-batched 原语，按行/列优先互转解释缓冲区；
-非连续的矩阵轴先在原设备打包。整数及 portable 路径使用通用 stride 内核，尚未接入 portable 分块 GEMM。
+CPU 和 CUDA 的浮点路径把步长固定的连续批次合并处理，部分广播会拆成多段。
+矩阵轴非连续时先在原设备打包，零步长的批次轴只需打包一次。CUDA 使用 cuBLAS strided-batched。
+CPU 复用每个工作线程的打包缓冲区。按行主序计算 `C=A*B` 时，底层以列主序计算 `Cᵀ=Bᵀ*Aᵀ`，
+所以广播的 A 可以共享一份只读打包数据。批次工作量较大时采用 OpenMP 静态调度，
+在已有 OpenMP 并行区内保持串行。整数及 portable 路径继续使用通用 stride 内核。
 
 ```cpp
 auto [result, info] = plamatrix::linalg::solve_ex(A, B, true, false);
@@ -247,8 +250,15 @@ left=false 求 `X*A=B`，B 须为 `(*,nrhs,n)` 矩阵。支持批量 3×3，也�
 奇异系统的 result 不保证有效，应根据 info 屏蔽；输入非有限时应先用 isfinite 检查。
 check_errors=true 会检查 info 并在失败时抛出 runtime_error，false 保留逐矩阵状态。
 本节常规 Tensor 操作仍同步返回，与 [PyTorch solve_ex](https://docs.pytorch.org/docs/stable/generated/torch.linalg.solve_ex.html)
-在 check_errors=false 下的异步 CUDA 行为存在差异。当前每矩阵由一个工作项处理，适合小型批量求解，
-大矩阵尚未接入本项目的分块求解器或 cuSOLVER。
+在 check_errors=false 下的异步 CUDA 行为存在差异。
+
+- CUDA 在 n ≤ 8 时保留每个系统一个工作项的消元路径，包括 PlaMatch 精定位的 3×3 系统。
+  9 至 64 阶使用 cuBLAS 批量 LU，更大的系统在同一流上复用 cuSOLVER 的 LU 工作区。
+  两者都用 cuBLAS 批量回代，每批至多 65535 个系统。右端列数超出库接口范围时使用通用内核。
+- CPU 对较大批次的独立系统使用 OpenMP。CPU 和 CUDA 在 n ≥ 9 且 A 只有一个矩阵、
+  合并后的右端列数可用 Int32 表示时，将广播批次的右端拼接起来，只分解一次，再展开 info。
+  部分广播按独立系统处理。即使右端有零列，仍进行分解以返回奇异状态。
+- 求解使用私有副本，保留传入的 A 和 B。不同后端的浮点消元顺序可能不同，请用残差评估解的精度。
 
 ## 后端、构建和验证
 

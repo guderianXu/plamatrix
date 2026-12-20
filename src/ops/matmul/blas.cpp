@@ -1,5 +1,5 @@
 #include "plamatrix/internal/ops/tensor_ops.h"
-#include "plamatrix/internal/dense/auto_backend.h"
+#include "../gemm_batch.h"
 #ifdef PLAMATRIX_WITH_CUDA
 #include "plamatrix/internal/cuda/native.h"
 #include "plamatrix/internal/ops/gemm.h"
@@ -22,7 +22,14 @@ namespace plamatrix::internal::tensorops
         Tensor packedMatrices(const Tensor& x)
         {
             if ((x.size(-1) > 1 && x.stride(-1) != 1) ||
-                (x.size(-2) > 1 && x.stride(-2) != x.size(-1))) return materialize(x);
+                (x.size(-2) > 1 && x.stride(-2) != x.size(-1)))
+            {
+                // Pack each distinct matrix once, then restore zero-stride batch axes.
+                auto source = x;
+                for (Index d = 0; d < x.dim() - 2; ++d)
+                    if (x.size(d) > 1 && x.stride(d) == 0) source = source.narrow(d, 0, 1);
+                return expanded(materialize(source), x.sizes());
+            }
             if (x.is_cuda())
             {
                 // A sliding window can be dense within each matrix yet overlap the next
@@ -71,14 +78,15 @@ namespace plamatrix::internal::tensorops
             if (t.out.is_cuda()) PLAMATRIX_CHECK_CUDA(cudaSetDevice(t.out.device().index()));
 #endif
             Index stride_a = 0, stride_b = 0;
-            const auto run = t.out.is_cuda() ? batchRun(a, b, stride_a, stride_b) : Index(1);
+            const auto run = batchRun(a, b, stride_a, stride_b);
             for (Index batch = 0; batch < batches;)
             {
                 const auto submitted = std::min<Index>(run - batch % run, std::numeric_limits<int>::max());
                 const auto* left = a.data_ptr<T>() + batchOffset(a, batch);
                 const auto* right = b.data_ptr<T>() + batchOffset(b, batch);
                 // Row-major C=A*B is the same storage as column-major C^T=B^T*A^T.
-                if (t.out.is_cpu()) detail::cpuGemm(right, left, out + batch * m * n, n, m, k);
+                if (t.out.is_cpu())
+                    detail::cpuGemmBatch(right, left, out + batch * m * n, n, m, k, submitted, stride_b, stride_a);
 #ifdef PLAMATRIX_WITH_CUDA
                 else gemmStridedBatchedAsync(right, left, out + batch * m * n, n, k, m,
                     submitted, stride_b, stride_a, n * m, internal::cuda::NativeAccess::stream(context));

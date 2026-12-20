@@ -11,6 +11,7 @@
 #include "plamatrix/internal/core/checked_math.h"
 #include "plamatrix/internal/ops/gemm.h"
 
+#include "gemm_batch.h"
 #include "gemm_microkernel.h"
 
 namespace plamatrix::internal
@@ -25,7 +26,7 @@ inline int chooseGemmThreadCount(Index work, Index tile_count)
     const int available = std::max(1, omp_get_max_threads());
     const Index useful_count = work / work_per_thread + (work % work_per_thread != 0 ? 1 : 0);
     const int useful = std::max(1, static_cast<int>(std::min<Index>(useful_count, 16)));
-    return std::min({available, useful, std::max(1, static_cast<int>(tile_count)), 16});
+    return std::min({available, useful, std::max(1, static_cast<int>(std::min<Index>(tile_count, 16))), 16});
 }
 
 template <typename Scalar>
@@ -63,40 +64,47 @@ void packedScalarMicrokernel(const Scalar* left,
     }
 }
 
-template <typename Scalar>
-void nativeGemm(const Scalar* A_data,
-                const Scalar* B_data,
-                Scalar* C_data,
-                Index m,
-                Index n,
-                Index k)
+constexpr Index COLUMN_MICRO_SIZE = 4;
+
+Index packedSize(Index n, Index k)
 {
-    constexpr Index column_micro_size = 4;
-    const Index row_block_size = std::is_same_v<Scalar, float> ? 128 : 96;
-    const Index row_block_count = (m + row_block_size - 1) / row_block_size;
-    const Index column_block_count = (n + column_micro_size - 1) / column_micro_size;
-    const Index tile_count = row_block_count * column_block_count;
-    const Index work = detail::checkedIndexMul(detail::checkedIndexMul(m, n, "GEMM work"), k, "GEMM work");
-    const int thread_count = chooseGemmThreadCount(work, tile_count);
-    std::vector<Scalar> packed_right(static_cast<std::size_t>(
-        column_block_count * k * column_micro_size), Scalar(0));
-    #pragma omp parallel for schedule(static) num_threads(thread_count) \
-        if(detail::shouldUseOpenMp(k * n))
-    for (Index column_block = 0; column_block < column_block_count; ++column_block)
+    const Index blocks = (n - 1) / COLUMN_MICRO_SIZE + 1;
+    const auto panels = detail::checkedIndexMul(blocks, k, "GEMM packed panels");
+    return detail::checkedIndexMul(panels, COLUMN_MICRO_SIZE, "GEMM packed size");
+}
+
+template <typename Scalar>
+void packRight(const Scalar* input, Scalar* packed, Index n, Index k, int threads)
+{
+    const Index blocks = (n - 1) / COLUMN_MICRO_SIZE + 1;
+    const auto pack = [&](Index block)
     {
-        const Index column_begin = column_block * column_micro_size;
-        const Index column_end = std::min(column_begin + column_micro_size, n);
+        const Index start = block * COLUMN_MICRO_SIZE;
+        const Index width = std::min(COLUMN_MICRO_SIZE, n - start);
         for (Index inner = 0; inner < k; ++inner)
         {
-            Scalar* destination = packed_right.data() + static_cast<std::size_t>(
-                (column_block * k + inner) * column_micro_size);
-            for (Index column = column_begin; column < column_end; ++column)
-            {
-                destination[column - column_begin] = B_data[column * k + inner];
-            }
+            auto* destination = packed + (block * k + inner) * COLUMN_MICRO_SIZE;
+            for (Index j = 0; j < width; ++j) destination[j] = input[(start + j) * k + inner];
         }
+    };
+    if (threads > 1 && detail::shouldUseOpenMp(k * n))
+    {
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (Index block = 0; block < blocks; ++block) pack(block);
     }
+    else
+        for (Index block = 0; block < blocks; ++block) pack(block);
+}
 
+template <typename Scalar>
+void multiplyPacked(const Scalar* A_data, const Scalar* packed_right, Scalar* C_data,
+                    Index m, Index n, Index k, int thread_count)
+{
+    constexpr Index column_micro_size = COLUMN_MICRO_SIZE;
+    const Index row_block_size = std::is_same_v<Scalar, float> ? 128 : 96;
+    const Index row_block_count = (m - 1) / row_block_size + 1;
+    const Index column_block_count = (n - 1) / column_micro_size + 1;
+    const Index tile_count = row_block_count * column_block_count;
 #ifdef PLAMATRIX_HAVE_AVX2_KERNEL
     static const bool use_avx2 = detail::cpuSupportsAvx2Fma();
 #else
@@ -116,7 +124,7 @@ void nativeGemm(const Scalar* A_data,
         {
             detail::packedGemmMicrokernelAvx2(
                 A_data,
-                packed_right.data(),
+                packed_right,
                 C_data,
                 m,
                 k,
@@ -130,7 +138,7 @@ void nativeGemm(const Scalar* A_data,
 #endif
         packedScalarMicrokernel(
             A_data,
-            packed_right.data(),
+            packed_right,
             C_data,
             m,
             k,
@@ -141,7 +149,7 @@ void nativeGemm(const Scalar* A_data,
             column_end);
     };
 
-    if (detail::shouldUseOpenMp(m * n * k) && tile_count > 1)
+    if (thread_count > 1)
     {
         #pragma omp parallel for schedule(static) num_threads(thread_count)
         for (Index tile = 0; tile < tile_count; ++tile)
@@ -156,10 +164,64 @@ void nativeGemm(const Scalar* A_data,
     }
 }
 
+template <typename Scalar>
+void nativeGemm(const Scalar* left, const Scalar* right, Scalar* out, Index m, Index n, Index k)
+{
+    if (m == 0 || n == 0) return;
+    if (k == 0)
+    {
+        std::fill_n(out, detail::checkedIndexMul(m, n, "GEMM output"), Scalar(0));
+        return;
+    }
+    const Index work = detail::checkedIndexMul(detail::checkedIndexMul(m, n, "GEMM work"), k, "GEMM work");
+    const Index rows = std::is_same_v<Scalar, float> ? 128 : 96;
+    const Index tiles = ((m - 1) / rows + 1) * ((n - 1) / COLUMN_MICRO_SIZE + 1);
+    const int threads = omp_in_parallel() ? 1 : chooseGemmThreadCount(work, tiles);
+    std::vector<Scalar> packed(static_cast<std::size_t>(packedSize(n, k)));
+    packRight(right, packed.data(), n, k, threads);
+    multiplyPacked(left, packed.data(), out, m, n, k, threads);
+}
+
 } // anonymous namespace
 
 namespace detail
 {
+
+template <typename Scalar>
+void cpuGemmBatch(const Scalar* left, const Scalar* right, Scalar* out, Index m, Index n, Index k,
+                  Index count, Index left_step, Index right_step)
+{
+    if (count == 1) return nativeGemm(left, right, out, m, n, k);
+    const Index area = checkedIndexMul(m, n, "GEMM output");
+    const Index work = checkedIndexMul(area, k, "GEMM work");
+    const Index packed_size = packedSize(n, k);
+    const bool shared = right_step == 0;
+    // Bound extra packing space and allocate before entering the OpenMP region.
+    constexpr Index MAX_EXTRA = 32 * 1024 * 1024 / sizeof(Scalar);
+    const Index limit = shared ? 16 : std::min<Index>(16, 1 + MAX_EXTRA / packed_size);
+    const bool outer = !omp_in_parallel() && count > 32768 / work;
+    const int threads = outer ? static_cast<int>(std::min<Index>({count, omp_get_max_threads(), limit})) : 1;
+    const int inner = threads == 1 && !omp_in_parallel() ? chooseGemmThreadCount(work, n) : 1;
+    std::vector<Scalar> packed(static_cast<std::size_t>(checkedIndexMul(
+        packed_size, shared ? 1 : threads, "GEMM batch workspace")));
+    if (shared) packRight(right, packed.data(), n, k, inner);
+    const auto multiply = [&](Index batch, int worker)
+    {
+        auto* panel = packed.data() + (shared ? 0 : worker * packed_size);
+        if (!shared) packRight(right + batch * right_step, panel, n, k, inner);
+        multiplyPacked(left + batch * left_step, panel, out + batch * area, m, n, k, inner);
+    };
+    if (threads > 1)
+    {
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (Index batch = 0; batch < count; ++batch) multiply(batch, omp_get_thread_num());
+    }
+    else
+        for (Index batch = 0; batch < count; ++batch) multiply(batch, 0);
+}
+
+template void cpuGemmBatch(const float*, const float*, float*, Index, Index, Index, Index, Index, Index);
+template void cpuGemmBatch(const double*, const double*, double*, Index, Index, Index, Index, Index, Index);
 
 void cpuGemm(const float* left, const float* right, float* output, Index rows, Index columns, Index inner)
 {

@@ -70,6 +70,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/cuda_pooling_test.cpp
     unit/tensor/native_fill_transfer_test.cpp
     unit/tensor/primitives_test.cpp
+    unit/tensor/linalg_batch_test.cpp
     unit/tensor/parallel_ops_test.cpp
     unit/tensor/cuda_pool_test.cpp
     unit/tensor/cuda_cache_test.cpp

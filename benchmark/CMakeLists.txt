@@ -38,6 +38,11 @@ elseif(PLAMATRIX_WITH_EIGEN_REFERENCE)
     message(STATUS "Eigen comparison benchmark disabled because PLAMATRIX_USE_DOUBLE=OFF")
 endif()
 
+if(PLAMATRIX_USE_FLOAT AND PLAMATRIX_USE_DOUBLE)
+    add_executable(plamatrix_tensor_linalg_benchmark tensor_linalg_benchmark.cpp)
+    target_link_libraries(plamatrix_tensor_linalg_benchmark PRIVATE plamatrix)
+endif()
+
 add_executable(plamatrix_ordering_benchmark tensor_ordering_benchmark.cpp)
 target_link_libraries(plamatrix_ordering_benchmark PRIVATE plamatrix)
 
