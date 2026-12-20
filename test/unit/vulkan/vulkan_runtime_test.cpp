@@ -528,6 +528,34 @@ namespace plamatrix::internal::vulkan
         transformed.unmap();
     }
 
+    TEST(VulkanExecution, TransientRecordingRecyclesOneSetForChangingBuffers)
+    {
+        if (!hasUsableVulkanDevice())
+            GTEST_SKIP() << "No usable Vulkan compute device";
+        Runtime& runtime = Runtime::instance();
+        ComputePipeline pipeline(runtime, "jacobi", 3, sizeof(std::uint32_t));
+        Buffer residual(runtime, sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buffer inverse(runtime, sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buffer first(runtime, sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buffer second(runtime, sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        *static_cast<float*>(inverse.map()) = 3.0f;
+        inverse.unmap();
+        const std::uint32_t count = 1;
+        CommandContext context(runtime, 1, 3);
+        for (int i = 0; i < 12; ++i)
+        {
+            auto& result = i % 2 ? first : second;
+            *static_cast<float*>(residual.map()) = static_cast<float>(i);
+            residual.unmap();
+            context.beginTransient();
+            context.dispatch(pipeline, {&residual, &inverse, &result}, 1, &count, sizeof(count));
+            context.submitAndWait();
+            EXPECT_FLOAT_EQ(*static_cast<const float*>(result.map()), 3.0f * i);
+            result.unmap();
+        }
+        EXPECT_EQ(context.submissionCount(), 12u);
+    }
+
     TEST(VulkanExecution, ReusesDescriptorSetsAcrossBatches)
     {
         if (!hasUsableVulkanDevice())

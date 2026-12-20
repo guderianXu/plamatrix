@@ -45,7 +45,7 @@ namespace plamatrix::internal::candidates
         };
         const std::vector<internal::vulkan::Buffer*> buffers{buffer(*t.a), buffer(t.b ? *t.b : *t.a),
             buffer(*t.out), buffer(prefix), buffer(sums), buffer(t.count ? *t.count : *t.a)};
-        state->commands.begin();
+        state->commands.beginTransient();
         state->commands.previousSubmissionBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         const auto dispatch = [&](std::uint32_t operation, std::size_t groups)

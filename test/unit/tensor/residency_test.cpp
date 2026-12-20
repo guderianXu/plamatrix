@@ -57,7 +57,16 @@ namespace
                 default: return x.data_ptr<std::uint8_t>();
                 }
             };
-            EXPECT_EQ(std::memcmp(pointer(a),pointer(b),size*a.numel()),0);
+            const auto* actual_bytes = static_cast<const unsigned char*>(pointer(a));
+            const auto* expected_bytes = static_cast<const unsigned char*>(pointer(b));
+            if (!a.numel() || std::memcmp(actual_bytes, expected_bytes, size * a.numel()) == 0)
+                return;
+            for (pm::Index i = 0; i < a.numel(); ++i)
+            {
+                ASSERT_EQ(std::memcmp(actual_bytes + i * size, expected_bytes + i * size, size), 0)
+                    << "First differing element " << i << " of " << a.numel()
+                    << ", dtype " << static_cast<int>(a.dtype());
+            }
         }
     };
     TEST_P(TensorResidency, AllDtypePairsStayResidentAndMatchCpu)
@@ -108,6 +117,21 @@ namespace
         EXPECT_EQ(downloads(),before);
         equal(mask,host.to(pm::kBool));
     }
+    TEST_P(TensorResidency, RemainderHandlesSignedLimitsAndEitherDivisorSign)
+    {
+        constexpr auto low = std::numeric_limits<pm::Index>::min();
+        constexpr auto high = std::numeric_limits<pm::Index>::max();
+        std::array<pm::Index, 8> a{low, low, low, low, high, 1, -1, 0};
+        std::array<pm::Index, 8> b{3, -3, -1, low, low, low, 3, -3};
+        const std::array<pm::Index, 8> expected{1, -2, 0, 0, -1, low + 1, 2, 0};
+        const auto host = options(pm::kInt64).device(pm::kCPU);
+        const auto x = pm::from_blob(a.data(), {8}, host).to(device());
+        const auto y = pm::from_blob(b.data(), {8}, host).to(device());
+        const auto actual = x.remainder(y).cpu();
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            EXPECT_EQ(actual.data_ptr<pm::Index>()[i], expected[i]) << i;
+    }
+
     TEST_P(TensorResidency, WideIntegersArithmeticAndFloatRoundingRemainExact)
     {
         std::mt19937_64 random(173);
@@ -130,7 +154,10 @@ namespace
         // The zero-divisor check reads only a count: mapped CUDA count or the copied Int64 fallback.
         if (device() == pm::kCUDA) EXPECT_TRUE(count_bytes == 0 || count_bytes == sizeof(pm::Index));
         else EXPECT_EQ(count_bytes, sizeof(pm::Index));
-        equal(remainder,ah.remainder(bh));
+        {
+            SCOPED_TRACE("remainder");
+            equal(remainder,ah.remainder(bh));
+        }
         const auto before = downloads();
         std::vector<pm::Tensor> results{x.add(y),x.sub(y),x.mul(y),x.neg(),x.abs(),
             x.bitwise_xor(y),x.bitwise_and(y),x.bitwise_left_shift(y),x.bitwise_right_shift(y),x.clamp(-100,100)};
@@ -144,6 +171,7 @@ namespace
             const auto prior = downloads();
             const auto real = x.to(type);
             EXPECT_EQ(downloads(),prior);
+            SCOPED_TRACE("integer to floating point");
             equal(real,ah.to(type));
         }
         const auto prior = downloads();

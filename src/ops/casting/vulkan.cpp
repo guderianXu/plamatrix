@@ -62,7 +62,7 @@ namespace plamatrix::internal::casting
         };
         Parameters p{checked(t.parameters.count), static_cast<int>(t.a.dtype()),
             static_cast<int>(t.out.dtype()), t.parameters.op};
-        state->commands.begin();
+        state->commands.beginTransient();
         state->commands.previousSubmissionBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         const auto groups = std::min<Index>((t.parameters.count-1)/64+1,

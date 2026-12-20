@@ -16,6 +16,8 @@ namespace plamatrix::internal::vulkan
     namespace
     {
 
+#include "embedded_shaders.h"
+
         void checkVk(VkResult result, const char* operation)
         {
             if (result != VK_SUCCESS)
@@ -266,6 +268,7 @@ namespace plamatrix::internal::vulkan
             VkPhysicalDeviceProperties properties{};
             vkGetPhysicalDeviceProperties(_physicalDevice, &properties);
             _deviceName = properties.deviceName;
+            _maxComputeGroupsX = properties.limits.maxComputeWorkGroupCount[0];
             _timestampPeriodNanoseconds = properties.limits.timestampPeriod;
             if (properties.apiVersion >= VK_API_VERSION_1_1)
             {
@@ -296,6 +299,13 @@ namespace plamatrix::internal::vulkan
             device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             device_info.queueCreateInfoCount = 1;
             device_info.pQueueCreateInfos = &queue_info;
+            VkPhysicalDeviceFeatures supported{};
+            vkGetPhysicalDeviceFeatures(_physicalDevice, &supported);
+            const char* disable = std::getenv("PLAMATRIX_VULKAN_DISABLE_SHADER_INT64");
+            _supportsShaderInt64 = supported.shaderInt64 == VK_TRUE && !(disable && std::strcmp(disable, "1") == 0);
+            VkPhysicalDeviceFeatures enabled{};
+            enabled.shaderInt64 = _supportsShaderInt64 ? VK_TRUE : VK_FALSE;
+            device_info.pEnabledFeatures = &enabled;
 #if defined(PLAMATRIX_VULKAN_COOPERATIVE_MATRIX_SHADER) && defined(VK_KHR_cooperative_matrix) &&                       \
     defined(VK_KHR_shader_float16_int8) && defined(VK_KHR_vulkan_memory_model)
             std::vector<const char*> device_extensions;
@@ -375,7 +385,10 @@ namespace plamatrix::internal::vulkan
 
     std::vector<std::uint32_t> Runtime::loadShader(const char* name) const
     {
-        const std::string path = std::string(PLAMATRIX_VULKAN_SHADER_DIR) + "/" + name + ".spv";
+        const char* directory = std::getenv("PLAMATRIX_VULKAN_SHADER_DIR");
+        if (!directory || !*directory)
+            return embeddedShader(name);
+        const std::string path = std::string(directory) + "/" + name + ".spv";
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file)
         {

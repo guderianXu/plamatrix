@@ -83,9 +83,13 @@ S applyValue(S a, S b, S upper, int op)
 #else
     if (op == 14)
     {
-        if (b == S(0) || (a == SMIN && b == S(-1))) return S(0);
-        S r = a % b;
-        return wrapValue(r != S(0) && ((r < S(0)) != (b < S(0))) ? r + b : r);
+        if (b == S(0)) return S(0);
+        // Signed GLSL % is undefined for negative inputs. Unsigned magnitudes
+        // also represent abs(INT64_MIN) without overflowing a signed value.
+        U divisor = b < S(0) ? U(0) - U(b) : U(b);
+        U r = (a < S(0) ? U(0) - U(a) : U(a)) % divisor;
+        if (r != U(0) && ((a < S(0)) != (b < S(0)))) r = divisor - r;
+        return wrapValue(S(b < S(0) ? U(0) - r : r));
     }
     if (op == 15) return wrapValue(a ^ b);
     if (op == 16) return wrapValue(a & b);

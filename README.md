@@ -5,7 +5,7 @@ PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++
 提供专用的 CSR Jacobi-PCG 路径。项目最初服务于
 [PlaScan](https://github.com/guderianXu/plascan)，也可以作为独立 CMake 库集成。
 
-> **项目状态：** 当前版本为 `1.1.1`，处于活跃开发阶段。CPU/CUDA 矩阵 API 已覆盖主要功能；
+> **项目状态：** 当前版本为 `1.2.0`，处于活跃开发阶段。CPU/CUDA 矩阵 API 已覆盖主要功能；
 > OpenCL/Vulkan 同时覆盖基础稠密算术、通用 QR/SVD/自伴特征分解与稀疏迭代求解。
 > 各后端的支持范围见下文。
 
@@ -14,6 +14,10 @@ PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++
 [Top-K、稳定排序、前缀扫描和中位数](docs/api/tensor-selection.md)、[描述子距离与异步传输](docs/api/tensor-distance.md)
 和[批量执行](docs/api/tensor-batch.md)。CPU 和 CUDA 可用 `all_in_range` 校验归一化影像，直接检查带行间距的二维视图。
 [构建与下游验证](docs/build.md#tensor)说明如何用同一安装包编译 PlaCV 和 PlaMatch。
+
+从 1.2.0 起，安装包可通过 `find_package(plamatrix 1.2 CONFIG REQUIRED COMPONENTS Tensor CUDA Float32 Float64)`
+检查 GPU 消费端需要的能力。纯矩阵程序仍可直接链接 `plamatrix::plamatrix`。
+[构建矩阵和发布核对](docs/build.md#构建矩阵和发布核对)覆盖源码、迁移后的安装包和合集子树。
 
 ## 目录
 

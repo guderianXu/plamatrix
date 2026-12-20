@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.18)
 
 # ---- Project definition (CXX always; CUDA added conditionally) ----
 project(plamatrix
-    VERSION 1.1.1
+    VERSION 1.2.0
     DESCRIPTION "High-performance matrix library for point cloud processing"
     LANGUAGES CXX
 )
@@ -14,6 +14,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---- Options ----
 option(PLAMATRIX_USE_FLOAT  "Pre-compile float32 instantiations" ON)
 option(PLAMATRIX_USE_DOUBLE "Pre-compile float64 instantiations" ON)
+if(NOT PLAMATRIX_USE_FLOAT AND NOT PLAMATRIX_USE_DOUBLE)
+    message(FATAL_ERROR "Enable at least one of PLAMATRIX_USE_FLOAT or PLAMATRIX_USE_DOUBLE")
+endif()
 set(_PLAMATRIX_WITH_OPENCL_USER_DEFINED OFF)
 if(DEFINED PLAMATRIX_WITH_OPENCL)
     set(_PLAMATRIX_WITH_OPENCL_USER_DEFINED ON)
@@ -328,9 +331,6 @@ endif()
 if(PLAMATRIX_WITH_VULKAN)
     target_link_libraries(plamatrix PUBLIC Vulkan::Vulkan)
     target_compile_definitions(plamatrix PUBLIC PLAMATRIX_WITH_VULKAN=1)
-    set(PLAMATRIX_VULKAN_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders")
-    target_compile_definitions(plamatrix PUBLIC
-        PLAMATRIX_VULKAN_SHADER_DIR=\"${PLAMATRIX_VULKAN_SHADER_DIR}\")
     if(PLAMATRIX_VULKAN_COOPERATIVE_MATRIX_SHADER)
         target_compile_definitions(plamatrix PRIVATE PLAMATRIX_VULKAN_COOPERATIVE_MATRIX_SHADER=1)
     endif()
@@ -346,6 +346,13 @@ target_compile_definitions(plamatrix
 
 # ---- Source files ----
 add_subdirectory(src)
+
+# A small public consumer also works without Google Test or both scalar types.
+option(PLAMATRIX_BUILD_CONTRACT_TEST "Build public API consumer" OFF)
+if(PLAMATRIX_BUILD_CONTRACT_TEST OR PLAMATRIX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(test/consumer)
+endif()
 
 # ---- Tests ----
 if(PLAMATRIX_BUILD_TESTS)

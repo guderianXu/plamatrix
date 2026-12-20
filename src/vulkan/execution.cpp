@@ -274,7 +274,12 @@ namespace plamatrix::internal::vulkan
         beginRecording(true);
     }
 
-    void CommandContext::beginRecording(bool reusable)
+    void CommandContext::beginTransient()
+    {
+        beginRecording(false, true);
+    }
+
+    void CommandContext::beginRecording(bool reusable, bool transient)
     {
         if (!_runtime || !_commandBuffer || !_fence)
             throw std::runtime_error("Vulkan command context is not initialized");
@@ -283,6 +288,13 @@ namespace plamatrix::internal::vulkan
         _executable = false;
         _reusable = false;
         checkVk(vkResetCommandBuffer(_commandBuffer, 0), "vkResetCommandBuffer");
+        if (transient && !_descriptorSets.empty())
+        {
+            // submitAndWait finished the previous use. Tensor buffers can now be destroyed
+            // or recycled with the same VkBuffer handle, invalidating cached bindings.
+            _descriptorPool.resetForReuse();
+            _descriptorSets.clear();
+        }
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = reusable ? 0u : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

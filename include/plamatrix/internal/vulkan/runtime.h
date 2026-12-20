@@ -2,6 +2,7 @@
 
 #include "plamatrix/internal/vulkan/capabilities.h"
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,18 @@ namespace plamatrix::internal::vulkan
         {
             return _timestampPeriodNanoseconds;
         }
+        std::recursive_mutex& commandMutex() noexcept
+        {
+            return _commandMutex;
+        }
+        std::uint32_t maxComputeGroupsX() const noexcept
+        {
+            return _maxComputeGroupsX;
+        }
+        bool supportsShaderInt64() const noexcept
+        {
+            return _supportsShaderInt64;
+        }
         bool supportsSubgroupArithmetic() const noexcept
         {
             return _supportsSubgroupArithmetic;
@@ -129,6 +142,9 @@ namespace plamatrix::internal::vulkan
         std::uint32_t _queueFamily = 0;
         float _timestampPeriodNanoseconds = 0.0f;
         std::uint32_t _subgroupSize = 0;
+        std::recursive_mutex _commandMutex;
+        std::uint32_t _maxComputeGroupsX = 0;
+        bool _supportsShaderInt64 = false;
         bool _supportsSubgroupArithmetic = false;
         CooperativeMatrixCapabilities _cooperativeMatrixCapabilities;
         std::string _deviceName;

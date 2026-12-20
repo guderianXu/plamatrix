@@ -42,7 +42,7 @@ namespace plamatrix::internal::selection
         };
         const std::vector<vulkan::Buffer*> buffers{buffer(input), buffer(values), buffer(indices)};
         const auto groups = p.k <= 2 ? p.lanes : (p.lanes - 1) / 64 + 1;
-        state->commands.begin();
+        state->commands.beginTransient();
         state->commands.previousSubmissionBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         state->commands.dispatch(state->pipeline, buffers,

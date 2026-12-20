@@ -35,7 +35,7 @@ namespace plamatrix::internal::convolution
         const auto buffer = [](const Storage& value) { return static_cast<vulkan::Buffer*>(value.native()); };
         const std::vector<vulkan::Buffer*> buffers{buffer(input), buffer(weight), buffer(bias ? *bias : input),
             buffer(p.pointwise ? input : *workspace.patches), buffer(p.pointwise ? output : *workspace.product), buffer(output)};
-        state->commands.begin();
+        state->commands.beginTransient();
         state->commands.previousSubmissionBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         const auto dispatch = [&](std::uint32_t operation, std::size_t groups)

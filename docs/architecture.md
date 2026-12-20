@@ -25,6 +25,18 @@
 CUDA 在块内合并越界标记，再写入共享的设备状态字。调用只读回一个 32 位状态值，不构造整图布尔掩码。
 PlaCV 和 PlaMatch 借助公开 Tensor 交接已完成的单波段数据，影像类型和归一化约定由下游负责。
 
+## 后端选择和算子实现
+
+`src/dense/backend_context.cpp` 处理能力探测与共享上下文，`gpu_storage.h` 管理驻留存储。
+`auto_backend.cpp` 按设备分派操作。OpenCL 的源码、程序生命周期和数值运算分别位于
+`opencl_kernels.h`、`opencl_program.h`、`opencl_ops.h`。Vulkan 管线与运算分属
+`vulkan_pipelines.h` 和 `vulkan_ops.h`，两者共用的分解后处理在 `portable_jacobi.h`。
+
+Tensor 的 CPU 和 CUDA 通用逐点分派在 `src/ops/elementwise/algorithm.h`，
+标量计算在 `scalar_ops.h`，批量求解的单系统实现归入 `src/ops/linear_solve/solve_one.h`。
+Vulkan Tensor 每次同步调用都可能更换缓冲区，`beginTransient()` 在上次提交完成后重置描述符池，
+只在本次录制内复用绑定。固定缓冲区的求解器仍可复用描述符和已录制的命令。
+
 ## 运行时资源与工作区约束
 
 GPU 内存池按设备序号分桶，并支持显式缓存字节上限。异步 GPU 到 CPU 的 DenseStorage 传输

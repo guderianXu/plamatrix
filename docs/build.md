@@ -175,6 +175,7 @@ cmake --build . -j$(nproc)
 | `PLAMATRIX_WITH_VULKAN` | `OFF` | Vulkan 1.1 Compute 后端；显式开启时需要 Vulkan SDK/loader 与 `glslangValidator` |
 | `PLAMATRIX_USE_FLOAT` | `ON` | 启用 `float` (32-bit) 实例化 |
 | `PLAMATRIX_USE_DOUBLE` | `ON` | 启用 `double` (64-bit) 实例化 |
+| `PLAMATRIX_BUILD_CONTRACT_TEST` | `OFF` | 同时编译三组公开接口，启用单元测试时自动加入 |
 | `PLAMATRIX_BUILD_TESTS` | `OFF` | 构建单元测试 (需要 Google Test) |
 | `PLAMATRIX_BUILD_BENCHMARKS` | `OFF` | 构建性能基准测试 |
 
@@ -263,7 +264,7 @@ PlaScan 当前 MVS 主链不持久化 CSR 文件，所以 `mvs_visibility` 是�
 cmake .. && cmake --build . -j$(nproc)
 
 # CPU-only 版本
-cmake .. -DPLAMATRIX_WITH_CUDA=OFF && cmake --build . -j$(nproc)
+cmake .. -DPLAMATRIX_WITH_CUDA=OFF -DPLAMATRIX_WITH_OPENCL=OFF -DPLAMATRIX_WITH_VULKAN=OFF && cmake --build . -j$(nproc)
 
 # CPU 线性代数始终使用自包含的原生实现
 cmake .. -DPLAMATRIX_WITH_CUDA=OFF
@@ -411,6 +412,65 @@ export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH
 Tensor 随 `plamatrix::plamatrix` 一起编译和安装。使用方显式包含
 `<plamatrix/tensor.h>`，按需引入 `<plamatrix/linalg.h>` 和 `<plamatrix/nn/functional.h>`。
 仅使用 CPU 时，单独配置构建目录并关闭 `PLAMATRIX_WITH_CUDA` 和 `PLAMATRIX_WITH_OPENCL`。
+
+### 安装包能力和最低版本
+
+旧版 1.1.1 同时存在带 Tensor 和不带 Tensor 的提交。要求版本和组件可由 CMake 自动检查时，
+最低版本为 1.2.0。源代码集成使用 `add_subdirectory` 和相同目标。
+以下示例适用于同时需要两种精度的 CUDA 下游。只使用矩阵的程序可省略组件列表。
+
+```cmake
+find_package(plamatrix 1.2 CONFIG REQUIRED COMPONENTS Matrix BackendV1 Tensor CUDA Float32 Float64)
+target_link_libraries(my_app PRIVATE plamatrix::plamatrix)
+```
+
+| 组件 | 由安装包确认的能力 |
+|---|---|
+| Matrix | C++17 稠密、稀疏矩阵及求解器，入口为 `<plamatrix/plamatrix.h>` |
+| BackendV1 | 独立的 [v1 设备与数值原语](api/backend-contract.md) |
+| Tensor | [形状、视图、算术、索引、归约、矩阵乘法和求解](api/tensor-primitives.md)，以及选择、卷积和异步接口 |
+| CUDA、OpenCL、Vulkan | 编译了相应后端。运行时还须探测设备和 dtype，各后端算子范围不同 |
+| Float32、Float64 | 启用了对应浮点类型。两者不能同时关闭，只启用 Float64 时 Tensor 工厂和设备探测默认使用 Float64 |
+
+安装包的组件声明不保证机器有可用设备。运行时用 `plamatrix::isAvailable(device, dtype)` 检查。
+Vulkan 的稠密浮点路径要求 Float32，OpenCL 的 Float64 取决于设备能力。
+PlaCV、PlaMatch 的 CUDA 联测需要相同工具链、CUDA 架构和双精度支持，升级后请重新链接。
+不保证跨版本二进制兼容。
+
+### 构建矩阵和发布核对
+
+在 PlaMatrix 根目录使用 Python 3、CMake、Ninja 和已初始化的编译环境。脚本默认单路构建，
+`--jobs` 可指定并行度。每次使用独立目录，执行源码测试，安装到临时目录，移动安装前缀，
+然后在新工程用 `find_package` 重编[同一个翻译单元](../test/consumer/contract.cpp)并复验。
+测试要求指定设备执行计算。没有对应 SDK、编译器、运行时或设备时命令失败。
+脚本不依赖 GoogleTest。完整单元测试另按第 4 节执行。
+
+```bash
+# 日常验证
+python tools/verify_build.py cpu
+python tools/verify_build.py cuda -DCMAKE_CUDA_ARCHITECTURES=native
+
+# 定期验证和发布前检查
+python tools/verify_build.py float32
+python tools/verify_build.py float64
+python tools/verify_build.py cuda-opencl
+python tools/verify_build.py portable
+python -B tools/test_check_release.py
+python tools/check_release.py ../plalibs-checkout --require-clean --tested "PlaCV and PlaMatch Release CUDA" > release.json
+```
+
+`portable` 同时开启 OpenCL 和 Vulkan，也可分别使用 `opencl` 和 `vulkan`。
+Vulkan 构建需要支持所用扩展头文件的 SDK 以及 `glslangValidator`。
+SPIR-V 随库嵌入，调试时可将 `PLAMATRIX_VULKAN_SHADER_DIR` 指向同一版本的外部模块目录。
+Vulkan 测试同时覆盖原生选择和禁用 shaderInt64 的路径。CPU 和独立 CUDA 配置会额外测试
+`CUDA_VISIBLE_DEVICES=-1`，核对自动选择 CPU 和显式 CUDA 请求失败。无 GPU 主机可直接执行
+`cpu` 配置。具有工具链但无可见显卡时，可手动构建 CUDA 配置并只运行 `PlaMatrix.Contract.no-device`，
+配置时传入 `-DPLAMATRIX_BUILD_CONTRACT_TEST=ON -DPLAMATRIX_CONTRACT_DEVICES=no-device`，同时关闭 OpenCL 和 Vulkan。
+
+发布核对以独立仓库根树与合集的 `plamatrix/` 子树为准。默认比较两边 HEAD，也可传
+`--revision` 和 `--collection-revision` 指定提交。报告记录两个提交、树、工作区状态及
+`--tested` 提供的下游配置，测试须独立执行。返回码 0 表示相符，1 表示树不同或要求干净时
+存在未提交改动，2 表示无法核对。该工具不会更新仓库。
 
 ### 用同一份 CUDA 安装包验证 PlaCV 和 PlaMatch
 

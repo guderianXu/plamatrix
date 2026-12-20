@@ -6,7 +6,7 @@
 
 namespace plamatrix::v1
 {
-    /// Optional tensor properties. Factories default to Float32 and GPU-first Auto;
+    /// Optional tensor properties. Factories default to kDefaultFloat and GPU-first Auto;
     /// conversions inherit unspecified properties from the source tensor.
     class TensorOptions
     {
@@ -33,7 +33,7 @@ namespace plamatrix::v1
         {
             return device(Device(type, index));
         }
-        ScalarType dtype() const noexcept { return _dtype.value_or(kFloat32); }
+        ScalarType dtype() const noexcept { return _dtype.value_or(kDefaultFloat); }
         Device device() const noexcept { return _device.value_or(Device()); }
         bool has_dtype() const noexcept { return _dtype.has_value(); }
         bool has_device() const noexcept { return _device.has_value(); }

@@ -90,6 +90,8 @@ namespace plamatrix::internal::vulkan
         CommandContext& operator=(CommandContext&& other) noexcept;
 
         void begin();
+        /// Start a new synchronous submission whose input buffers change on every call.
+        void beginTransient();
         /// Record a command buffer that may be submitted repeatedly after the first completed submission.
         void beginReusable();
         void dispatch(const ComputePipeline& pipeline,
@@ -141,7 +143,7 @@ namespace plamatrix::internal::vulkan
             VkDescriptorSet set = VK_NULL_HANDLE;
         };
 
-        void beginRecording(bool reusable);
+        void beginRecording(bool reusable, bool transient = false);
         void reset() noexcept;
         Runtime* _runtime = nullptr;
         DescriptorPool _descriptorPool;

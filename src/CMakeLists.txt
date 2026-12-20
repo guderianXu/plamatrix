@@ -25,6 +25,7 @@ target_sources(plamatrix PRIVATE
     vulkan/cooperative_matrix.cpp
     dense/elementwise_cpu.cpp
     dense/auto_backend.cpp
+    dense/backend_context.cpp
     dense/packet_reduction.cpp
     dense/partial_piv_lu.cpp
     ops/gemm_cpu.cpp
@@ -135,6 +136,21 @@ if(PLAMATRIX_WITH_VULKAN)
     endforeach()
     add_custom_target(plamatrix_vulkan_shaders DEPENDS ${_PLAMATRIX_VULKAN_SHADER_OUTPUTS})
     add_dependencies(plamatrix plamatrix_vulkan_shaders)
+
+    # Embed both dense and operator modules so a relocated static library is self-contained.
+    get_target_property(_operators plamatrix PLAMATRIX_OPERATOR_SHADERS)
+    set(_shaders ${_PLAMATRIX_VULKAN_SHADER_OUTPUTS} ${_operators})
+    list(JOIN _shaders "\n" _manifest)
+    set(_generated "${CMAKE_CURRENT_BINARY_DIR}/embedded_shaders.h")
+    set(_script "${PROJECT_SOURCE_DIR}/cmake/EmbedShaders.cmake")
+    file(GENERATE OUTPUT "${_generated}.list" CONTENT "${_manifest}\n")
+    add_custom_command(OUTPUT "${_generated}"
+        COMMAND "${CMAKE_COMMAND}" "-DMANIFEST=${_generated}.list" "-DOUTPUT=${_generated}" -P "${_script}"
+        DEPENDS "${_script}" "${_generated}.list" ${_shaders}
+        VERBATIM)
+    add_custom_target(plamatrix_embed_shaders DEPENDS "${_generated}")
+    add_dependencies(plamatrix plamatrix_embed_shaders)
+    target_include_directories(plamatrix PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_sources(plamatrix PRIVATE
         device/resident_vulkan.cpp
         vulkan/runtime.cpp
@@ -142,7 +158,7 @@ if(PLAMATRIX_WITH_VULKAN)
         vulkan/iterative_solver.cpp
         vulkan/iterative_solver_resident.cpp
         optimization/block_schur_device_assembly_vulkan.cpp)
-    install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/../vulkan-shaders/"
+    install(FILES ${_shaders}
         DESTINATION share/plamatrix/vulkan-shaders)
 else()
     target_sources(plamatrix PRIVATE vulkan/iterative_solver_stub.cpp)

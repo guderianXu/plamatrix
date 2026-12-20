@@ -16,11 +16,7 @@ namespace plamatrix::internal::tensorops
     bool floating(ScalarType type) { return type == kFloat32 || type == kFloat64; }
     ScalarType defaultFloat()
     {
-#ifdef PLAMATRIX_USE_FLOAT
-        return kFloat32;
-#else
-        return kFloat64;
-#endif
+        return kDefaultFloat;
     }
     ScalarType promoted(ScalarType a, ScalarType b)
     {

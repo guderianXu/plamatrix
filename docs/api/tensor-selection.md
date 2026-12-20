@@ -99,5 +99,5 @@ ctest --test-dir build --output-on-failure -R "Topk|TensorOrdering|TensorInterop
 
 `test/unit/tensor/topk_test.cpp` 覆盖任意轴、负维度、非连续输入、一般 k、空输出和标量，
 以及 1/2/63/64/65/127/128/129/1025 轴长度、NaN/Inf/重复值、完整 Int64 范围和 2^53 以上精确选择。
-不可用后端或禁用的浮点类型按测试配置跳过。直接运行 Vulkan 测试时，
-设置 `PLAMATRIX_VULKAN_SHADER_DIR` 为本次构建的 `vulkan-shaders` 目录。
+不可用后端或禁用的浮点类型按测试配置跳过。Vulkan 默认使用库内嵌的着色器。
+调试时可设置 `PLAMATRIX_VULKAN_SHADER_DIR` 为本次构建的 `vulkan-shaders` 目录。

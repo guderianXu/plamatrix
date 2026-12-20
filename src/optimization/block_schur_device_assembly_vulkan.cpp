@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -63,15 +64,23 @@ namespace plamatrix::internal::block_schur_detail
         {
             float result = 0.0f;
             int invalid = 0;
-#pragma omp parallel for reduction(max : result) reduction(| : invalid) if (values.size() >= 65536)
-            for (std::size_t index = 0; index < values.size(); ++index)
+            // MSVC's classic OpenMP runtime lacks max reduction. Merge once per worker.
+            const auto count = values.end() - values.begin();
+#pragma omp parallel reduction(| : invalid) if (count >= 65536)
             {
-                const float value = values[index];
-                if (!std::isfinite(value))
+                float local_max = 0.0f;
+#pragma omp for nowait
+                for (std::ptrdiff_t index = 0; index < count; ++index)
                 {
-                    invalid = 1;
+                    const float value = values[static_cast<std::size_t>(index)];
+                    if (!std::isfinite(value))
+                        invalid = 1;
+                    local_max = std::max(local_max, std::abs(value));
                 }
-                result = std::max(result, std::abs(value));
+#pragma omp critical(plamatrix_vulkan_schur_max)
+                {
+                    result = std::max(result, local_max);
+                }
             }
             if (invalid != 0)
             {

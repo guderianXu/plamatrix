@@ -100,7 +100,7 @@ namespace plamatrix::internal::tensorops
         const std::vector<internal::vulkan::Buffer*> buffers{
             buffer(t.a), buffer(t.b), buffer(t.c), buffer(t.out), buffer(t.aux), buffer(metadata)};
         const auto state = stateFor(runtime, t.a.dtype());
-        state->commands.begin();
+        state->commands.beginTransient();
         state->commands.previousSubmissionBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         const auto groups = std::min<Index>((t.parameters.count - 1) / 64 + 1,

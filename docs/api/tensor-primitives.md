@@ -8,6 +8,10 @@
 本组操作均同步返回，不提供 autograd 和 out 参数；`gather` 的 sparse_grad 参数仅为接口对齐，
 不会改变前向结果。
 
+未指定浮点类型时，Tensor 工厂、`defaultDevice()` 和 `isAvailable(device)` 使用
+`kDefaultFloat`。启用 Float32 时默认为 Float32，仅启用 Float64 时默认为 Float64。
+显式指定已禁用类型会在创建时被拒绝。安装包能力检查见[构建说明](../build.md#安装包能力和最低版本)。
+
 ## 接口与目录
 
 | 优先级 | 已提供接口 | 公开位置 |

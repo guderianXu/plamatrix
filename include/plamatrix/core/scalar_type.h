@@ -18,6 +18,12 @@ namespace plamatrix::v1
 
     inline constexpr auto kFloat32 = ScalarType::Float32;
     inline constexpr auto kFloat64 = ScalarType::Float64;
+    /// Default floating dtype for factories and device probes in this build.
+#if defined(PLAMATRIX_USE_DOUBLE) && !defined(PLAMATRIX_USE_FLOAT)
+    inline constexpr auto kDefaultFloat = kFloat64;
+#else
+    inline constexpr auto kDefaultFloat = kFloat32;
+#endif
     inline constexpr auto kInt64 = ScalarType::Int64;
     inline constexpr auto kLong = ScalarType::Int64;
     inline constexpr auto kBool = ScalarType::Bool;

@@ -3,6 +3,8 @@
 #include <limits>
 #include <type_traits>
 #include "plamatrix/internal/ops/tensor_ops.h"
+#include "../linear_solve/solve_one.h"
+#include "scalar_ops.h"
 
 #ifdef __CUDACC__
 #define PM_HD __host__ __device__
@@ -27,115 +29,7 @@ namespace plamatrix::internal::tensorops
         for (Index d = m[0]; --d > axis;) index /= m[1 + d];
         return index % m[1 + axis];
     }
-    template <typename T> PM_HD T addValue(T a, T b)
-    {
-        if constexpr (std::is_same_v<T, bool>) return a || b;
-        else if constexpr (std::is_integral_v<T>)
-            return static_cast<T>(static_cast<std::make_unsigned_t<T>>(a) + static_cast<std::make_unsigned_t<T>>(b));
-        else return a + b;
-    }
-    template <typename T> PM_HD T apply(T a, T b, T upper, Op op)
-    {
-        if (op == Op::Add) return addValue(a, b);
-        if (op == Op::Sub || op == Op::Neg || op == Op::Abs)
-        {
-            const auto x = op == Op::Sub ? a : T(0);
-            const auto y = op == Op::Sub ? b : a;
-            if (op == Op::Abs && a >= 0) return a;
-            if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
-                return static_cast<T>(static_cast<std::make_unsigned_t<T>>(x) - static_cast<std::make_unsigned_t<T>>(y));
-            else return x - y;
-        }
-        if (op == Op::Mul)
-        {
-            if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
-                return static_cast<T>(static_cast<std::uint64_t>(a) * static_cast<std::uint64_t>(b));
-            else return a * b;
-        }
-        if (op == Op::Clamp)
-            return a != a ? a : b != b ? b : upper != upper ? upper : b > upper ? upper : a < b ? b : a > upper ? upper : a;
-        if constexpr (std::is_integral_v<T>)
-        {
-            if (op == Op::Remainder)
-            {
-                if (b == 0 || (std::is_signed_v<T> && a == std::numeric_limits<T>::min() && b == T(-1))) return 0;
-                auto r = a % b;
-                return static_cast<T>(r != 0 && ((r < 0) != (b < 0)) ? r + b : r);
-            }
-            if (op == Op::BitXor) return a ^ b;
-            if (op == Op::BitAnd) return a & b;
-            if (op == Op::LeftShift || op == Op::RightShift)
-            {
-                constexpr auto bits = sizeof(T) * 8;
-                if (b < 0 || static_cast<std::uint64_t>(b) >= bits)
-                    return op == Op::RightShift && a < 0 ? T(-1) : T(0);
-                if constexpr (!std::is_same_v<T, bool>)
-                    return op == Op::LeftShift ? static_cast<T>(static_cast<std::make_unsigned_t<T>>(a) << b) : a >> b;
-            }
-            return a;
-        }
-        else
-        {
-            switch (op)
-            {
-            case Op::Div: return a / b;
-            case Op::Sqrt: return ::sqrt(a);
-            case Op::Exp: return ::exp(a);
-            case Op::Sin: return ::sin(a);
-            case Op::Cos: return ::cos(a);
-            case Op::Atan2: return ::atan2(a, b);
-            case Op::Floor: return ::floor(a);
-            case Op::Round: return ::nearbyint(a);
-            case Op::Remainder:
-            {
-                auto r = ::fmod(a, b);
-                return r != 0 && ((r < 0) != (b < 0)) ? r + b : r;
-            }
-            default: return a;
-            }
-        }
-    }
-    template <typename T> PM_HD void solveOne(T* a, T* out, std::int32_t* info, Index batch, Index n, Index rhs)
-    {
-        info[batch] = 0;
-        if (n == 0) return;
-        a += batch * n * n;
-        if (rhs != 0) out += batch * n * rhs;
-        for (Index k = 0; k < n; ++k)
-        {
-            Index pivot = k;
-            for (Index row = k + 1; row < n; ++row)
-                if (::fabs(a[row * n + k]) > ::fabs(a[pivot * n + k])) pivot = row;
-            if (a[pivot * n + k] == 0)
-            {
-                if (info[batch] == 0) info[batch] = static_cast<std::int32_t>(k + 1);
-                continue;
-            }
-            for (Index col = 0; col < n; ++col)
-            {
-                const auto value = a[k * n + col];
-                a[k * n + col] = a[pivot * n + col]; a[pivot * n + col] = value;
-            }
-            for (Index col = 0; col < rhs; ++col)
-            {
-                const auto value = out[k * rhs + col];
-                out[k * rhs + col] = out[pivot * rhs + col]; out[pivot * rhs + col] = value;
-            }
-            for (Index row = k + 1; row < n; ++row)
-            {
-                const auto scale = a[row * n + k] / a[k * n + k];
-                for (Index col = k + 1; col < n; ++col) a[row * n + col] -= scale * a[k * n + col];
-                for (Index col = 0; col < rhs; ++col) out[row * rhs + col] -= scale * out[k * rhs + col];
-            }
-        }
-        for (Index row = n; row-- > 0;)
-            for (Index col = 0; col < rhs; ++col)
-            {
-                auto value = out[row * rhs + col];
-                for (Index k = row + 1; k < n; ++k) value -= a[row * n + k] * out[k * rhs + col];
-                out[row * rhs + col] = value / a[row * n + row];
-            }
-    }
+
     template <typename T>
     PM_HD void point(T* a, const T* b, const unsigned char* c, T* out, unsigned char* aux,
                      const Index* indices, const Index* m, Parameters p, Index i)
@@ -223,10 +117,6 @@ namespace plamatrix::internal::tensorops
             for (Index k = 0; k < p.args[0]; ++k)
                 value = addValue(value, apply(a[ao + k * p.args[1]], b[bo + k * p.args[2]], T(0), Op::Mul));
             out[target] = value;
-        }
-        else if constexpr (std::is_floating_point_v<T>)
-        {
-            solveOne(a, out, reinterpret_cast<std::int32_t*>(aux), i, p.args[0], p.args[1]);
         }
     }
 }

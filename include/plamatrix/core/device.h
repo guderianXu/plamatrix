@@ -42,7 +42,7 @@ namespace plamatrix::v1
     };
 
     /// Resolve Auto using enabled backends and dtype support. Explicit requests never fall back.
-    PLAMATRIX_API Device defaultDevice(ScalarType dtype = kFloat32);
+    PLAMATRIX_API Device defaultDevice(ScalarType dtype = kDefaultFloat);
     /// Probe an enabled backend/device and its dtype capability without allocating a tensor.
-    PLAMATRIX_API bool isAvailable(Device device, ScalarType dtype = kFloat32);
+    PLAMATRIX_API bool isAvailable(Device device, ScalarType dtype = kDefaultFloat);
 }
