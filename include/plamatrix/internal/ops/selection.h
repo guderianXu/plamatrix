@@ -8,6 +8,9 @@ namespace plamatrix::internal::selection
     struct TopkShape
     {
         Index lanes, axis, inner, k;
+        Index offset = 0; // Logical origin of a contiguous input view, in elements.
+        Index first = 0;  // Zero-based first rank for a single order statistic.
+        bool sorted = true;
     };
 
     // Shared portable-kernel ABI; checked before converting from 64-bit Index.

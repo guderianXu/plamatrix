@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "plamatrix/tensor/ops/ordering.h"
 #include <limits>
 
 #include "plamatrix/internal/ops/selection.h"
@@ -23,12 +24,13 @@ namespace plamatrix::v1
         }
     }
 
-    std::tuple<Tensor, Tensor> topk(const Tensor& input, Index k, Index dim, bool largest, bool sorted)
+    static std::tuple<Tensor, Tensor> selectRanks(const Tensor& input, Index k, Index dim,
+                                                   bool largest, bool sorted, Index first)
     {
         internal::tensor::Access::storage(input);
         if (input.dtype() == kUInt8 || input.dtype() == kUInt16 || input.dtype() == kInt32)
         {
-            auto [values, indices] = topk(input.to(kInt64), k, dim, largest, sorted);
+            auto [values, indices] = selectRanks(input.to(kInt64), k, dim, largest, sorted, first);
             return {values.to(input.dtype()), std::move(indices)};
         }
         if (input.dtype() == kBool) throw std::invalid_argument("topk does not support Bool input");
@@ -47,10 +49,17 @@ namespace plamatrix::v1
         shape.lanes = internal::tensor::checkedMultiply(outer, shape.inner);
         auto values = empty(output_shape, input.options());
         auto indices = empty(output_shape, input.options().dtype(kInt64));
-        // Returning ordered results also satisfies sorted=false's unspecified ordering.
-        static_cast<void>(sorted);
+        shape.first = first;
+        shape.sorted = sorted;
         if (values.numel() == 0) return {std::move(values), std::move(indices)};
-        const auto contiguous = input.contiguous();
+        auto contiguous = input.contiguous();
+        shape.offset = internal::tensor::Access::offset(contiguous);
+        // Portable kernels bind entire buffers without a logical offset in their ABI.
+        if (shape.offset && !input.is_cpu() && !input.is_cuda())
+        {
+            contiguous = contiguous.clone();
+            shape.offset = 0;
+        }
         const auto& source = internal::tensor::Access::storage(contiguous);
         auto& v = internal::tensor::Access::storage(values);
         auto& i = internal::tensor::Access::storage(indices);
@@ -70,6 +79,70 @@ namespace plamatrix::v1
         default: throw std::runtime_error("topk backend unavailable in this build");
         }
         return {std::move(values), std::move(indices)};
+    }
+
+    std::tuple<Tensor, Tensor> topk(const Tensor& input, Index k, Index dim, bool largest, bool sorted)
+    {
+        return selectRanks(input, k, dim, largest, sorted, 0);
+    }
+
+    static Index axisLength(const Tensor& input, Index dim)
+    {
+        internal::tensor::Access::storage(input);
+        internal::tensor::normalizeDimension(dim, std::max<Index>(input.dim(), 1));
+        return input.dim() ? input.size(dim) : 1;
+    }
+
+    std::tuple<Tensor, Tensor> sort(const Tensor& input, Index dim, bool descending)
+    {
+        const auto length = axisLength(input, dim);
+        if (input.dtype() == kBool)
+        {
+            auto [values, ids] = topk(input.to(kInt64), length, dim, descending);
+            return {values.to(kBool), std::move(ids)};
+        }
+        return topk(input, length, dim, descending);
+    }
+
+    std::tuple<Tensor, Tensor> stable_sort(const Tensor& input, Index dim, bool descending)
+    {
+        return plamatrix::sort(input, dim, descending);
+    }
+
+    Tensor argsort(const Tensor& input, Index dim, bool descending)
+    {
+        return std::get<1>(plamatrix::sort(input, dim, descending));
+    }
+
+    std::tuple<Tensor, Tensor> kthvalue(const Tensor& input, Index k, Index dim, bool keepdim)
+    {
+        const auto length = axisLength(input, dim);
+        if (k < 1 || k > length) throw std::invalid_argument("kthvalue rank outside [1, axis length]");
+        const auto source = input.dtype() == kBool ? input.to(kInt64) : input;
+        const bool direct = input.is_cpu() || input.is_cuda();
+        auto [values, ids] = selectRanks(source, direct ? 1 : k, dim, false, true, direct ? k - 1 : 0);
+        if (!direct && k > 1)
+        {
+            values = values.narrow(dim, k - 1, 1).clone();
+            ids = ids.narrow(dim, k - 1, 1).clone();
+        }
+        if (!keepdim && input.dim())
+        {
+            values = values.select(dim, 0);
+            ids = ids.select(dim, 0);
+        }
+        return {values.to(input.dtype()), std::move(ids)};
+    }
+
+    std::tuple<Tensor, Tensor> median(const Tensor& input, Index dim, bool keepdim)
+    {
+        const Index n = axisLength(input, dim);
+        return kthvalue(input, n / 2 + n % 2, dim, keepdim);
+    }
+
+    Tensor median(const Tensor& input)
+    {
+        return std::get<0>(median(input.reshape({input.numel()}), 0));
     }
 
     std::tuple<Tensor, Tensor> Tensor::topk(Index k, Index dim, bool largest, bool sorted) const

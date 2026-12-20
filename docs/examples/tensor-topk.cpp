@@ -17,6 +17,13 @@ int main()
     // Auto selects CUDA -> OpenCL -> Vulkan -> CPU for the enabled backends/dtype.
     const auto input = host.to(pm::TensorOptions().device(pm::kAuto));
     const auto [values, indices] = input.topk(2, -1, false, true);
+    const auto sorted = pm::argsort(input, -1).cpu();
+    const auto [lower, lower_ids] = pm::median(input, -1);
+    const auto [upper, upper_ids] = pm::kthvalue(input, 3, -1);
+    const auto totals = pm::cumsum(input, -1).cpu();
+    if (sorted.data_ptr<pm::Index>()[0] != 1 || lower.select(0, 0).item<Scalar>() != Scalar(2) ||
+        upper.select(0, 0).item<Scalar>() != Scalar(3) || totals.data_ptr<Scalar>()[3] != Scalar(11))
+        return 1;
     const auto v = values.cpu();
     const auto i = indices.cpu();
     for (pm::Index row = 0; row < 2; ++row)

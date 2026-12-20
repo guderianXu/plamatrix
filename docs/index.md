@@ -9,7 +9,7 @@ PlaMatrix 是一个面向点云处理的高性能矩阵运算库。它在 CPU �
 - [Tensor、设备选择与卷积](api/tensor-convolution.md)
 - [基础运算和线性求解](api/tensor-primitives.md)
 - [邻域运算和掩码](api/tensor-candidates.md)
-- [Top-K](api/tensor-selection.md) 与 [TensorBatch](api/tensor-batch.md)
+- [Top-K、稳定排序、前缀扫描和中位数](api/tensor-selection.md) 与 [TensorBatch](api/tensor-batch.md)
 
 ### 核心优势
 

@@ -60,4 +60,28 @@ namespace
             }
         }
     }
+    TEST(TensorInterop, ReadOnlyOverlappingWindowsAsEitherOperand)
+    {
+        for (auto dtype : {pm::kFloat32, pm::kFloat64})
+        {
+            for (auto device : {pm::kCPU, pm::kCUDA})
+            {
+                if (!pm::isAvailable(device, dtype)) continue;
+                const auto options = pm::TensorOptions().dtype(dtype).device(device);
+                const auto windows = pm::arange(6, options).unfold(0, 4, 1).view({3, 2, 2});
+                const auto column = pm::ones({2, 1}, options);
+                const auto left = windows.matmul(column).to(pm::kInt64).cpu();
+                const auto right = column.transpose(0, 1).matmul(windows).to(pm::kInt64).cpu();
+                const auto both = windows.matmul(windows).to(pm::kInt64).cpu();
+                for (pm::Index i = 0; i < 3; ++i)
+                {
+                    EXPECT_EQ(left.data_ptr<pm::Index>()[2*i], 2*i + 1);
+                    EXPECT_EQ(left.data_ptr<pm::Index>()[2*i+1], 2*i + 5);
+                    EXPECT_EQ(right.data_ptr<pm::Index>()[2*i], 2*i + 2);
+                    EXPECT_EQ(right.data_ptr<pm::Index>()[2*i+1], 2*i + 4);
+                    EXPECT_EQ(both.data_ptr<pm::Index>()[4*i], i*i + (i+1)*(i+2));
+                }
+            }
+        }
+    }
 }

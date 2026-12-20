@@ -29,11 +29,11 @@ namespace plamatrix::internal::selection
         void compute(const tensor::Storage& input, tensor::Storage& values, tensor::Storage& indices,
                      TopkShape p, bool largest)
         {
-            const auto* x = static_cast<const Scalar*>(input.pointer());
+            const auto* x = static_cast<const Scalar*>(input.pointer()) + p.offset;
             auto* y = static_cast<Scalar*>(values.pointer());
             auto* out_indices = static_cast<Index*>(indices.pointer());
             // No allocation inside an OpenMP region: generic-k scratch allocation can throw.
-            if (p.k <= 2)
+            if (p.k <= 2 && p.first == 0)
             {
 #pragma omp parallel for if(p.lanes > 32)
                 for (Index lane = 0; lane < p.lanes; ++lane)
@@ -71,11 +71,19 @@ namespace plamatrix::internal::selection
                 {
                     return better(x[start + a * p.inner], a, x[start + b * p.inner], b, largest);
                 };
-                std::partial_sort(order.begin(), order.begin() + p.k, order.end(), compare);
+                if (p.first != 0 || !p.sorted)
+                {
+                    const Index pivot = p.first ? p.first : p.k - 1;
+                    std::nth_element(order.begin(), order.begin() + pivot, order.end(), compare);
+                }
+                else if (p.k == p.axis)
+                    std::sort(order.begin(), order.end(), compare);
+                else
+                    std::partial_sort(order.begin(), order.begin() + p.k, order.end(), compare);
                 for (Index j = 0; j < p.k; ++j)
                 {
                     const auto out = (lane / p.inner) * p.k * p.inner + j * p.inner + lane % p.inner;
-                    out_indices[out] = order[static_cast<std::size_t>(j)];
+                    out_indices[out] = order[static_cast<std::size_t>(j + p.first)];
                     y[out] = x[start + out_indices[out] * p.inner];
                 }
             }

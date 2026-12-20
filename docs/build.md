@@ -444,3 +444,12 @@ ctest --test-dir plamatch/build/tensor -V
 `--require-gpu`，设备日志应显示 `plamatrix:cuda:<设备编号>`。最后一条命令单独检查 HCT 和 SIFT
 多轮结果的一致性。如需同时运行 PlaMatch 的三项编解码测试，配置时将
 `PLAMATCH_TEST_PYTHON` 指向已安装 Pillow、NumPy 和 tifffile 的 Python 解释器。
+
+### Tensor 排序与扫描基准
+
+配置 PlaMatrix 时开启 `PLAMATRIX_BUILD_BENCHMARKS=ON`，再构建
+`cmake --build build --target plamatrix_ordering_benchmark`。
+运行 `./build/benchmark/plamatrix_ordering_benchmark cpu` 或把最后一个参数改为 `cuda`。
+显式要求 CUDA 时，缺少设备会返回错误。基准使用固定种子，输入预先驻留在目标设备，
+每项预热 3 次后统计 31 次同步调用的中位数和 P95，单位为微秒。
+输出包含 Top-K、排序索引、前缀和、前缀最大值和中位数。

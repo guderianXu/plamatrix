@@ -21,9 +21,21 @@ namespace plamatrix::internal::tensorops
         }
         Tensor packedMatrices(const Tensor& x)
         {
-            if ((x.size(-1) <= 1 || x.stride(-1) == 1) &&
-                (x.size(-2) <= 1 || x.stride(-2) == x.size(-1))) return x;
-            return materialize(x);
+            if ((x.size(-1) > 1 && x.stride(-1) != 1) ||
+                (x.size(-2) > 1 && x.stride(-2) != x.size(-1))) return materialize(x);
+            if (x.is_cuda())
+            {
+                // A sliding window can be dense within each matrix yet overlap the next
+                // read-only batch. Pack only that case. Zero stride is a valid broadcast.
+                for (Index d = x.dim() - 2; d-- > 0;)
+                {
+                    if (x.size(d) <= 1) continue;
+                    if (x.stride(d) && x.stride(d) < x.size(-2) * x.size(-1))
+                        return materialize(x);
+                    break;
+                }
+            }
+            return x;
         }
         // The largest common affine batch suffix can be submitted in one cuBLAS call,
         // including zero-stride broadcast operands. Outer partial broadcasts form separate runs.

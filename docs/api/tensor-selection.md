@@ -1,4 +1,4 @@
-# Tensor topk 与 top-2
+# Tensor 选择、稳定排序与前缀扫描
 
 引入 `<plamatrix/tensor.h>`，使用 `plamatrix::topk` 或 `Tensor::topk`。
 两者返回 `std::tuple<Tensor, Tensor>`，依次为 values 和 indices。
@@ -45,9 +45,11 @@ std::tuple<Tensor, Tensor> topk(
 每个 lane 使用 64 个线程/工作项，先局部扫描，再合并两个候选。按被选轴长度线性扫描，
 无需完整排序，也不分配轴长度大小的展开或排序工作区。
 
-一般 k：CPU 使用 `partial_sort`，复用一个轴长度的索引缓冲；GPU 对每个 lane 重复选取下一个候选，
-时间复杂度为 O(axis_length × k)，适合较小 k，当前没有为较大 k 提供 radix/分块排序算法。
-CUDA 使用 64 位元素偏移。portable 内核使用经过范围检查的 uint32 参数/字偏移，超出范围报错。
+CPU 按需求使用 partial_sort、sort 或 nth_element。CUDA 的小 k 路径由一个线程束协作选择；
+中等 k 和全排序在共享内存中排序，每块最多 1024 个元素。更长的轴按值和原始轴索引合并各块，
+临时空间至多为两份输入元素数量的 Int64 索引。OpenCL 和 Vulkan 的一般 k 路径仍逐次选择。
+CPU 和 CUDA 直接使用连续视图的逻辑起点；OpenCL 和 Vulkan 对非零偏移输入先在设备端复制。
+CUDA 使用 64 位元素偏移，其他 GPU 内核使用经过范围检查的 uint32 参数与字偏移。
 
 连续 GPU 输入的选择及输出写入全程在设备上进行。非连续输入先调用现有 `contiguous()`，
 现在该物化使用 [通用 stride 内核](tensor-primitives.md) 在输入设备完成；缺少 shaderInt64 的 Vulkan 同样使用设备内核。
@@ -56,6 +58,26 @@ OpenCL 程序按上下文和 dtype 缓存，Vulkan pipeline/命令资源按运�
 默认创建规则仍为 CUDA → OpenCL → Vulkan → CPU。显式指定设备时不回退。
 Vulkan 的浮点输入当前仅 Float32；Int64 通过两段 uint32 存储和比较，不要求 shaderInt64 能力。
 无 CUDA 构建仍可使用 CPU 及已启用的 portable 后端。
+
+## 排序、名次与扫描
+
+以下自由函数由 `<plamatrix/tensor.h>` 引入，可用 `PLAMATRIX_TENSOR_ORDERING_API` 检测。
+默认排序方向为升序，轴默认是最后一轴，负轴与正轴等价。排序和扫描均在输入设备完成。
+所有索引均为相对于逻辑轴的 Int64，从 0 开始。
+
+| 接口 | 返回结果 |
+|---|---|
+| `sort(x, dim, descending)`、`stable_sort(x, dim, descending)` | 稳定排序后的值和原始索引。NaN 排在所有数值以上，值相同则原始次序不变 |
+| `argsort(x, dim, descending)` | 同一排序的索引 |
+| `kthvalue(x, k, dim, keepdim=false)` | 升序第 k 个值和原始索引。**k 从 1 开始**，越界抛出 invalid_argument |
+| `median(x, dim, keepdim=false)` | 下中位数和索引，偶数长度取中间两个值中排名靠前的值 |
+| `median(x)` | 展平后取下中位数，返回标量 Tensor |
+| `cumsum(x, dim)` | 含当前位置的前缀和。整数与 Bool 提升为 Int64 并按模 2 的 64 次方累加，浮点并行累加不保证逐位等同于串行 |
+| `cummax(x, dim)`、`cummin(x, dim)` | 每个前缀的极值及第一次出现的轴索引，首次出现的 NaN 会传播 |
+
+中位数按排序规则处理 NaN。空轴可排序和扫描，不能取中位数或第 k 个值。单元素或零维输入支持 dim=0 和 -1。
+若需要偶数序列的上中位数，可使用 `kthvalue(x, x.size(dim) / 2 + 1, dim)`。
+例如 [tensor-topk.cpp](../examples/tensor-topk.cpp) 同时演示最近邻、排序和两种中位数。
 
 ## Int64 Tensor
 
@@ -71,8 +93,8 @@ Int64 支持创建、CPU `from_blob`、`data_ptr<Index>()`、`item<Index>()`、�
 ## 验证
 
 ```bash
-cmake --build build --target plamatrix_tensor_tests tensor_topk_example
-ctest --test-dir build --output-on-failure -R Topk
+cmake --build build --target plamatrix_tensor_tests
+ctest --test-dir build --output-on-failure -R "Topk|TensorOrdering|TensorInterop"
 ```
 
 `test/unit/tensor/topk_test.cpp` 覆盖任意轴、负维度、非连续输入、一般 k、空输出和标量，

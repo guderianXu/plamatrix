@@ -76,6 +76,14 @@ namespace
             for (pm::Index rank = 0; rank < k; ++rank)
             {
                 const auto out = (lane / inner) * k * inner + rank * inner + lane % inner;
+                if (!sorted)
+                {
+                    const auto id = idx.data_ptr<pm::Index>()[out];
+                    auto first = order.begin() + rank;
+                    const auto found = std::find(first, order.begin() + k, id);
+                    ASSERT_NE(found, order.begin() + k);
+                    std::iter_swap(first, found);
+                }
                 const auto expected_index = order[static_cast<std::size_t>(rank)];
                 EXPECT_EQ(idx.data_ptr<pm::Index>()[out], expected_index);
                 const auto expected = host.data_ptr<Scalar>()[start + expected_index * inner];
@@ -129,7 +137,7 @@ namespace
         template <typename Scalar>
         void runBoundaries()
         {
-            for (const pm::Index length : {1, 2, 63, 64, 65, 127, 128, 129, 1025})
+            for (const pm::Index length : {1, 2, 63, 64, 65, 127, 128, 129, 512, 1024, 1025})
             {
                 std::vector<Scalar> data(static_cast<std::size_t>(67 * length));
                 for (std::size_t i = 0; i < data.size(); ++i)
@@ -137,6 +145,14 @@ namespace
                 const auto x = tensorFrom(data, {67, length}, device());
                 checkTopk<Scalar>(x, std::min<pm::Index>(2, length), -1, true);
                 checkTopk<Scalar>(x, std::min<pm::Index>(2, length), -1, false);
+                if ((length == 512 || length == 1024 || length == 1025) &&
+                    (device() == pm::kCPU || device() == pm::kCUDA))
+                {
+                    // Cover the local-neighbour tile and both sides of the merge boundary.
+                    for (pm::Index k : {3, 10, 16, 17, 64, 512})
+                        checkTopk<Scalar>(x, k, -1, false);
+                    checkTopk<Scalar>(x, 10, -1, true, false);
+                }
                 if (length == 65)
                 {
                     checkTopk<Scalar>(x, 3, -1, true);
@@ -180,7 +196,7 @@ namespace
         else runAxes<pm::Index>();
     }
 
-    TEST_P(TopkBackend, TopTwoCrossesWorkgroupAndThreadBoundaries)
+    TEST_P(TopkBackend, TopKCrossesWorkgroupAndTileBoundaries)
     {
         if (dtype() == pm::kFloat32) runBoundaries<float>();
         else if (dtype() == pm::kFloat64) runBoundaries<double>();
@@ -192,6 +208,27 @@ namespace
         if (dtype() == pm::kFloat32) runSpecialValues<float>();
         else if (dtype() == pm::kFloat64) runSpecialValues<double>();
         else runSpecialValues<pm::Index>();
+    }
+
+    TEST_P(TopkBackend, OffsetSelections)
+    {
+        const auto source = tensorFrom<pm::Index>({120, 100, 10, 50, 20, 90, 90, 20}, {2, 4}, device()).to(dtype());
+        const auto view = source.view({8}).narrow(0, 2, 4);
+        ASSERT_TRUE(view.is_contiguous());
+        const auto [values, indices] = view.topk(2);
+        const auto host = values.to(pm::kInt64).cpu();
+        const auto ids = indices.cpu();
+        EXPECT_EQ(host.data_ptr<pm::Index>()[0], 90);
+        EXPECT_EQ(host.data_ptr<pm::Index>()[1], 50);
+        EXPECT_EQ(ids.data_ptr<pm::Index>()[0], 3);
+        EXPECT_EQ(ids.data_ptr<pm::Index>()[1], 1);
+        const auto nested = source.select(0, 1).narrow(0, 1, 3);
+        for (const bool largest : {true, false})
+        {
+            if (dtype() == pm::kInt64) checkTopk<pm::Index>(nested, 3, 0, largest);
+            if (dtype() == pm::kFloat32) checkTopk<float>(nested, 3, 0, largest);
+            if (dtype() == pm::kFloat64) checkTopk<double>(nested, 3, 0, largest);
+        }
     }
 
     TEST_P(TopkBackend, EmptyScalarAndInvalidArguments)

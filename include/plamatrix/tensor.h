@@ -1,6 +1,7 @@
 #pragma once
 #include "plamatrix/tensor/tensor.h"
 #include "plamatrix/tensor/ops/selection.h"
+#include "plamatrix/tensor/ops/ordering.h"
 #include "plamatrix/tensor/ops/masking.h"
 #include "plamatrix/tensor/ops/extrema.h"
 #include "plamatrix/tensor/ops/elementwise.h"
