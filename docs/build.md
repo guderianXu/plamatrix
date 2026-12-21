@@ -587,3 +587,11 @@ ctest --test-dir placv/tmp/tasks/tensor/interop -V
 
 联测强制使用 CUDA，缺少设备时失败。它对比主机中转与直接共享两条路径的特征和匹配记录。
 范围检查的单测可单独使用 `--gtest_filter="*TensorRange*"` 运行。
+
+## CUDA Tensor 分配和融合回归
+
+在 CUDA 测试构建下运行 `ctest --test-dir build-cuda -R TensorCudaSynchronousAllocations --output-on-failure`。
+该用例以独立进程设置 `PLAMATRIX_TENSOR_SYNC_ALLOCATIONS=1` 和 `PLAMATRIX_TENSOR_EXACT_CACHE=1`，
+分别恢复分配后立即等待和按原始容量分配。两个开关可单独使用，须在进程第一次创建 Tensor 池前设置。
+默认路径可运行 `plamatrix_tensor_tests --gtest_filter="*TensorBatch*:*BlockExtrema*:*TensorCudaCache*"`。
+关闭 CUDA 的构建仍可运行 CPU 批量图和按块极值测试。

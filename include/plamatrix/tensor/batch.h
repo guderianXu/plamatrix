@@ -11,6 +11,7 @@
 namespace plamatrix::internal::batch
 {
     struct Access;
+    enum class Operation;
 }
 
 namespace plamatrix::v1
@@ -65,18 +66,20 @@ namespace plamatrix::v1
         std::vector<Tensor> wait();
     };
 
-    /// Bounded, reusable Float32/Float64 Add/Sub/Mul graph for CPU/CUDA. Builder methods are not thread-safe.
+    /// Bounded, reusable Float32/Float64 arithmetic and selection graph for CPU/CUDA. Builder methods are not thread-safe.
     /// Only equal-shape or whole-tensor scalar operands are supported; no in-place writes or dtype promotion.
     class PLAMATRIX_API TensorBatch
     {
         struct Impl;
         std::unique_ptr<Impl> _impl;
         std::size_t check(const TensorBatchValue& value) const;
-        TensorBatchValue binary(TensorBatchValue a, TensorBatchValue b, bool multiply, bool subtract = false);
+        using Operation = internal::batch::Operation;
+        TensorBatchValue append(TensorBatchValue a, TensorBatchValue b, Operation op,
+                                TensorBatchValue condition = {});
         TensorBatchJob submitImpl(const std::vector<TensorBatchValue>& outputs, const TensorStream* stream) const;
 
     public:
-        /// Budget includes input snapshots and all intermediate/output elements; at most 64 binary commands.
+        /// Budget includes input snapshots and all intermediate/output elements; at most 64 commands.
         explicit TensorBatch(std::size_t max_owned_bytes = 64 * 1024 * 1024);
         ~TensorBatch();
         TensorBatch(TensorBatch&&) noexcept;
@@ -92,8 +95,13 @@ namespace plamatrix::v1
         TensorBatchValue sub(TensorBatchValue a, TensorBatchValue b);
         /// Append multiplication with the same restrictions as add().
         TensorBatchValue mul(TensorBatchValue a, TensorBatchValue b);
+        /// Compare numeric values. The resulting Bool mask may be requested or passed to where().
+        TensorBatchValue lt(TensorBatchValue a, TensorBatchValue b);
+        TensorBatchValue ne(TensorBatchValue a, TensorBatchValue b);
+        /// Select numeric values using a comparison mask. All three operands support scalar broadcast.
+        TensorBatchValue where(TensorBatchValue condition, TensorBatchValue a, TensorBatchValue b);
         /// Validate and synchronously snapshot inputs, then submit. Inputs may be changed after this returns.
-        /// CUDA uses a private stream and one output arena; CPU completes during submit. Outputs appear only on wait().
+        /// CUDA uses a private stream and one arena per output dtype; CPU completes during submit. Outputs appear only on wait().
         /// Shapes/devices/types/tokens/budget errors throw before submission. Launch errors are delivered by wait().
         TensorBatchJob submit(const std::vector<TensorBatchValue>& outputs) const;
         /// Submit to a reusable queue on the same device. Each job has its own completion boundary.

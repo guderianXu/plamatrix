@@ -32,11 +32,17 @@ namespace plamatrix::internal::tensor
             cudaEvent_t event = nullptr;
             bool ready = true;
         };
-        void evictLargest();
+        struct Bin
+        {
+            std::vector<void*> pointers;
+            std::uint64_t age = 0;
+        };
+        void evict(bool oldest = false);
         cudaStream_t _stream;
         bool _cache_small;
         std::unordered_map<void*, Block> _blocks;
-        std::map<std::size_t, std::vector<void*>> _free;
+        std::map<std::size_t, Bin> _free;
+        std::uint64_t _clock = 0;
         std::uint64_t _evictions = 0;
         std::size_t _cached_bytes = 0;
         std::size_t _cached_blocks = 0;

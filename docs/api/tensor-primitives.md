@@ -282,7 +282,7 @@ plamatrix::trimCudaMemory(device);
 两个接口都要求具体的 CUDA 设备，省略参数时使用 0 号卡。统计按 Tensor 设备上下文累计，
 在上下文锁内取得一致快照。首次创建池前 `poolEnabled` 为 false。无 CUDA 时调用会报告后端不可用。
 
-- `activeBytes` 和 `peakActiveBytes` 是存活的自有存储字节及历史峰值，包含对齐填充。
+- `activeBytes` 和 `peakActiveBytes` 是存活的自有存储请求字节及历史峰值，含原有对齐填充，不计容量分桶产生的额外空间。
   视图共享存储只计一次，借用内存、算子临时工作区和外部 CUDA 分配不计入。
 - `cachedBytes` 是可复用缓存保留的块大小总和，部分块可能仍在等待事件。
   `reservedBytes` 是 CUDA 私有池保留的页，包含部分活动和缓存空间，三项不能相加。

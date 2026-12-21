@@ -26,7 +26,8 @@ namespace plamatrix::internal::tensor
         CudaPool(const CudaPool&) = delete;
         CudaPool& operator=(const CudaPool&) = delete;
         bool enabled() const noexcept;
-        void* allocate(std::size_t bytes);
+        void* allocate(std::size_t requested, std::size_t* write_capacity = nullptr);
+        std::size_t capacity(std::size_t bytes) const noexcept;
         void release(void* pointer, std::size_t bytes) noexcept;
         void read(void* target, const void* source, std::size_t bytes);
         void write(void* target, const void* source, std::size_t bytes);
@@ -44,6 +45,7 @@ namespace plamatrix::internal::tensor
     private:
         ExecutionContext& _execution;
         int _device;
+        bool _buckets = true, _defer = true;
         std::uint64_t _hits = 0, _trims = 0, _retries = 0;
         std::unique_ptr<CudaReadyCache> _cache;
 #if CUDART_VERSION >= 11020

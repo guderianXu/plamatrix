@@ -1,8 +1,15 @@
 #pragma once
 #include "plamatrix/tensor/tensor.h"
 
+#define PLAMATRIX_TENSOR_BLOCK_EXTREMA_API 1
+
 namespace plamatrix::v1
 {
+    /// Signed 2x2x2 tile extrema, strict against neighbors outside each tile.
+    /// Returns Int64 [N,3] coordinates in tile order, maximum then minimum. CPU/CUDA floating [D,H,W].
+    /// One excluded depth plane at each end, spatial_border >= 1 on each side.
+    PLAMATRIX_API Tensor block_extrema3d(const Tensor& volume, Index spatial_border = 1);
+
     /// PlaMatrix extension for strict/non-strict neighborhood extrema; both signs by default.
     /// Reject non-finite centers/neighbors; retain abs(center) >= threshold (finite, nonnegative).
     class LocalExtremaOptions

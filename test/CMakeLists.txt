@@ -62,6 +62,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/cuda_compaction_test.cpp
     unit/tensor/ordered_reduction_test.cpp
     unit/tensor/batch_test.cpp
+    unit/tensor/block_extrema_test.cpp
     unit/tensor/cuda_scatter_test.cpp
     unit/tensor/cuda_cast_test.cpp
     unit/tensor/cuda_scalar_test.cpp
@@ -89,6 +90,10 @@ if(PLAMATRIX_WITH_CUDA)
         "--gtest_filter=*NativeFillTransfer*:*TensorResidency*")
     set_tests_properties(plamatrix.TensorLegacyFillTransfer PROPERTIES
         ENVIRONMENT "PLAMATRIX_TENSOR_DISABLE_DEVICE_FILL=1;PLAMATRIX_TENSOR_DISABLE_VIEW_TRANSFER=1;OMP_NUM_THREADS=4")
+    add_test(NAME plamatrix.TensorCudaSynchronousAllocations COMMAND plamatrix_tensor_tests
+        "--gtest_filter=*TensorCudaCache*:*TensorBatchTest*:*BlockExtrema*")
+    set_tests_properties(plamatrix.TensorCudaSynchronousAllocations PROPERTIES
+        ENVIRONMENT "PLAMATRIX_TENSOR_SYNC_ALLOCATIONS=1;PLAMATRIX_TENSOR_EXACT_CACHE=1")
     add_test(NAME plamatrix.TensorCudaGenericPooling COMMAND plamatrix_tensor_tests
         "--gtest_filter=*TensorCudaPooling*:*Candidates*")
     set_tests_properties(plamatrix.TensorCudaGenericPooling PROPERTIES

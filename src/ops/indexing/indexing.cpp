@@ -146,7 +146,7 @@ namespace plamatrix::v1
 #endif
         validateIndex(input, index, dim);
         auto shape = input.sizes(); shape[dim] = index.numel();
-        auto result = empty(shape, input.options());
+        auto result = internal::tensor::emptyForWrite(shape, input.options());
         auto t = impl::task(input, index, input, result);
         t.parameters.kind = impl::Kind::Gather;
         t.parameters.args[0] = dim; t.parameters.args[1] = 1;
@@ -174,7 +174,7 @@ namespace plamatrix::v1
         if (index.dim() != input.dim()) throw std::invalid_argument("gather requires matching ranks");
         for (Index d = 0; d < input.dim(); ++d)
             if (d != dim && index.size(d) > input.size(d)) throw std::invalid_argument("gather index shape exceeds input");
-        auto result = empty(index.sizes(), input.options());
+        auto result = internal::tensor::emptyForWrite(index.sizes(), input.options());
         auto t = impl::task(input, index, input, result);
         t.parameters.kind = impl::Kind::Gather; t.parameters.args[0] = dim;
         impl::run(t);

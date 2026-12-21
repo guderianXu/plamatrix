@@ -51,8 +51,7 @@ namespace plamatrix::internal::tensorops
         {
             const T b = converted<T>(value), hi = converted<T>(upper);
             auto& owner = *tensor::Access::storage(input).context;
-            auto lock = owner.acquire();
-            output = empty(input.sizes(), input.options());
+            output = tensor::emptyForWrite(input.sizes(), input.options());
             if (input.numel() == 0) return;
             ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
             const auto stream = internal::cuda::NativeAccess::stream(*owner.execution);

@@ -9,7 +9,8 @@ int main()
     pm::TensorBatch graph;
     auto x = graph.input(source);
     auto y = graph.add(x, x);
-    auto job = graph.submit({graph.mul(y, x)});
+    auto mask = graph.lt(x, y);
+    auto job = graph.submit({graph.where(mask, graph.mul(y, x), x), mask});
     source.fill_(99);                                // submit() has completed the input snapshot.
     auto output = job.wait()[0].cpu();               // CUDA completion and errors are observed here.
     std::cout << output.sum().item<float>() << '\n'; // 32

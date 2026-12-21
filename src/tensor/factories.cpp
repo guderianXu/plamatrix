@@ -2,6 +2,17 @@
 
 #include <random>
 
+namespace plamatrix::internal::tensor
+{
+    Tensor emptyForWrite(std::vector<Index> shape, TensorOptions options)
+    {
+        const auto count = checkedProduct(shape);
+        const auto context = contextFor(options.device(), options.dtype());
+        auto storage = std::make_shared<Storage>(context, options.dtype(), count, nullptr, true);
+        return Access::make(std::move(storage), std::move(shape));
+    }
+}
+
 namespace plamatrix::v1
 {
     namespace impl = internal::tensor;
@@ -10,14 +21,14 @@ namespace plamatrix::v1
     {
         const auto count = impl::checkedProduct(shape);
         const auto context = impl::contextFor(options.device(), options.dtype());
-        auto lock = context->acquire();
+        // Storage serializes allocation and accounting. Shape construction needs no context lock.
         auto storage = std::make_shared<impl::Storage>(context, options.dtype(), count);
         return impl::Access::make(std::move(storage), std::move(shape));
     }
 
     Tensor full(std::vector<Index> shape, double value, TensorOptions options)
     {
-        auto result = empty(std::move(shape), options);
+        auto result = impl::emptyForWrite(std::move(shape), options);
         result.fill_(value);
         return result;
     }

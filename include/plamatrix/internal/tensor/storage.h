@@ -62,10 +62,12 @@ namespace plamatrix::internal::tensor
         resident_detail::ResidentBuffer<std::uint8_t> bytes;
         void* borrowed = nullptr;
         void* cuda_data = nullptr;
+        std::size_t cuda_capacity = 0;
         void* cpu_data = nullptr;
         std::size_t cpu_bytes = 0;
 
-        Storage(std::shared_ptr<Context> context, ScalarType dtype, Index count, void* borrowed = nullptr);
+        Storage(std::shared_ptr<Context> context, ScalarType dtype, Index count, void* borrowed = nullptr,
+                bool stream_ordered = false);
         ~Storage() noexcept;
         void* pointer() const;
         void* native() const noexcept { return bytes.nativeHandle(); }
@@ -89,6 +91,9 @@ namespace plamatrix::internal::tensor
     constexpr unsigned CUDA_INDEX_STATUS_GROUPS = 4096;
     PLAMATRIX_API int* indexStatusMapped(Context& context);
 #endif
+    // Private output only. A nonempty CUDA result must be written and synchronized on the
+    // context stream before it is returned, read on the host or submitted to another stream.
+    Tensor emptyForWrite(std::vector<Index> shape, TensorOptions options);
     Backend backendFor(DeviceType type);
     plamatrix::Device publicDevice(const ExecutionContext& context);
     std::size_t scalarBytes(ScalarType dtype);

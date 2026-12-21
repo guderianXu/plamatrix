@@ -1,4 +1,9 @@
 #include <algorithm>
+#include <array>
+#ifdef PLAMATRIX_WITH_CUDA
+#include "plamatrix/internal/cuda/device_guard.h"
+#include "plamatrix/internal/cuda/native.h"
+#endif
 #include <cstdint>
 #include "stream.h"
 #include <limits>
@@ -15,7 +20,9 @@ namespace plamatrix::v1
             std::vector<Index> shape;
             Index count;
             std::size_t a = 0, b = 0;
-            internal::batch::Command::Op op = internal::batch::Command::Op::Add;
+            Operation op = Operation::Add;
+            std::size_t condition = 0;
+            bool mask() const { return op == Operation::Lt || op == Operation::Ne; }
         };
         std::shared_ptr<const void> identity = std::make_shared<int>(0);
         std::vector<Node> nodes;
@@ -71,22 +78,35 @@ namespace plamatrix::v1
         return TensorBatchValue(_impl->identity, _impl->nodes.size() - 1);
     }
 
-    TensorBatchValue TensorBatch::binary(TensorBatchValue a, TensorBatchValue b, bool multiply, bool subtract)
+    TensorBatchValue TensorBatch::append(TensorBatchValue a, TensorBatchValue b, Operation op,
+                                         TensorBatchValue condition)
     {
         const auto ai = check(a), bi = check(b);
         if (_impl->commands >= 64 || _impl->nodes.size() >= 128)
             throw std::length_error("Tensor batch command/node limit exceeded");
         const auto& an = _impl->nodes[ai];
         const auto& bn = _impl->nodes[bi];
-        if (an.count != 1 && bn.count != 1 && an.shape != bn.shape)
-            throw std::invalid_argument("Tensor batch requires equal shapes or a whole-tensor scalar");
-        const auto shape = an.count == 1 && bn.count != 1   ? bn.shape
-                           : bn.count == 1 && an.count != 1 ? an.shape
-                                                            : internal::tensorops::broadcastShape(an.shape, bn.shape);
-        const auto count = internal::tensor::checkedProduct(shape);
+        if (an.mask() || bn.mask()) throw std::invalid_argument("Expected numeric batch operands");
+        auto shape = an.shape;
+        Index count = an.count;
+        const auto combine = [&](const Impl::Node& node)
+        {
+            if (count == 1 && node.count == 1) shape = internal::tensorops::broadcastShape(shape, node.shape);
+            else if (count == 1) { shape = node.shape; count = node.count; }
+            else if (node.count != 1 && node.shape != shape)
+                throw std::invalid_argument("Tensor batch requires equal shapes or a whole-tensor scalar");
+        };
+        combine(bn);
+        const auto ci = op == Operation::Where ? check(condition) : 0;
+        if (op == Operation::Where)
+        {
+            const auto& mask = _impl->nodes[ci];
+            if (!mask.mask()) throw std::invalid_argument("Batch where requires a comparison mask");
+            combine(mask);
+        }
+        // Keep the existing conservative, graph-level budget even when slots can be reused.
         _impl->reserve(count, _impl->nodes.front().source.dtype());
-        using Op = internal::batch::Command::Op;
-        _impl->nodes.push_back({{}, shape, count, ai, bi, multiply ? Op::Mul : subtract ? Op::Sub : Op::Add});
+        _impl->nodes.push_back({{}, std::move(shape), count, ai, bi, op, ci});
         _impl->owned_elements += count;
         ++_impl->commands;
         return TensorBatchValue(_impl->identity, _impl->nodes.size() - 1);
@@ -94,15 +114,27 @@ namespace plamatrix::v1
 
     TensorBatchValue TensorBatch::add(TensorBatchValue a, TensorBatchValue b)
     {
-        return binary(a, b, false);
+        return append(a, b, Operation::Add);
     }
     TensorBatchValue TensorBatch::sub(TensorBatchValue a, TensorBatchValue b)
     {
-        return binary(a, b, false, true);
+        return append(a, b, Operation::Sub);
     }
     TensorBatchValue TensorBatch::mul(TensorBatchValue a, TensorBatchValue b)
     {
-        return binary(a, b, true);
+        return append(a, b, Operation::Mul);
+    }
+    TensorBatchValue TensorBatch::lt(TensorBatchValue a, TensorBatchValue b)
+    {
+        return append(a, b, Operation::Lt);
+    }
+    TensorBatchValue TensorBatch::ne(TensorBatchValue a, TensorBatchValue b)
+    {
+        return append(a, b, Operation::Ne);
+    }
+    TensorBatchValue TensorBatch::where(TensorBatchValue condition, TensorBatchValue a, TensorBatchValue b)
+    {
+        return append(a, b, Operation::Where, condition);
     }
 
     TensorBatchJob TensorBatch::submit(const std::vector<TensorBatchValue>& outputs) const
@@ -125,42 +157,101 @@ namespace plamatrix::v1
         const auto options = _impl->nodes.front().source.options();
         if (stream && stream->device() != options.device())
             throw std::invalid_argument("Batch and stream devices must match");
-        Index arena_size = 0;
-        for (const auto& node : _impl->nodes)
-            if (!node.source.defined())
-                arena_size += node.count;
-        auto arena = empty({arena_size}, options);
-        internal::batch::Work work;
-        work.values.reserve(_impl->nodes.size());
-        Index offset = 0;
-        for (const auto& node : _impl->nodes)
+        const auto& nodes = _impl->nodes;
+        std::array<std::size_t, 128> last{};
+        for (std::size_t i = 0; i < nodes.size(); ++i)
         {
-            if (node.source.defined())
+            const auto& node = nodes[i];
+            if (node.source.defined()) continue;
+            last[node.a] = last[node.b] = i;
+            if (node.op == Operation::Where) last[node.condition] = i;
+        }
+        for (auto id : requested) last[id] = nodes.size();
+
+        // Only reuse exact-size storage after the final read. A requested value
+        // is live through completion, including repeated outputs and branches.
+        struct Slot { Index count, offset; std::size_t end; bool mask; };
+        std::vector<Slot> slots;
+        std::array<Index, 128> offsets{};
+        Index numeric = 0, masks = 0;
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+        {
+            const auto& node = nodes[i];
+            if (node.source.defined()) continue;
+            const auto free = std::find_if(slots.begin(), slots.end(), [&](const Slot& slot)
+                { return slot.end < i && slot.mask == node.mask() && slot.count == node.count; });
+            if (free != slots.end())
             {
-                // Snapshot completion is synchronous. The caller must not race mutation during submit().
-                auto packed = node.source.contiguous();
-                work.values.push_back(node.source.is_contiguous() ? packed.clone() : std::move(packed));
+                offsets[i] = free->offset;
+                free->end = last[i];
             }
             else
             {
-                work.values.push_back(internal::tensor::Access::view(
-                    arena, node.shape, internal::tensor::contiguousStrides(node.shape), offset));
-                work.commands.push_back({node.a, node.b, work.values.size() - 1, node.op});
-                offset += node.count;
+                auto& size = node.mask() ? masks : numeric;
+                offsets[i] = size;
+                slots.push_back({node.count, size, last[i], node.mask()});
+                size += node.count;
             }
         }
-        for (const auto id : requested)
-            work.outputs.push_back(work.values[id]);
-        // Fused pairs can omit an intermediate store only if the next command
-        // is its last consumer and no user requested that intermediate.
+        internal::batch::Work work;
+        work.values.reserve(nodes.size());
+        work.commands.reserve(_impl->commands);
+        auto arena = internal::tensor::emptyForWrite({numeric}, options);
+        Tensor flags;
+        if (masks) flags = internal::tensor::emptyForWrite({masks}, options.dtype(kBool));
+        for (std::size_t i = 0; i < nodes.size(); ++i)
+        {
+            const auto& node = nodes[i];
+            if (node.source.defined())
+            {
+                if (node.source.is_cuda() && node.source.is_contiguous())
+                    work.values.push_back(internal::tensor::emptyForWrite(node.shape, options));
+                else
+                    work.values.push_back(node.source.is_contiguous() ? node.source.clone() : node.source.contiguous());
+            }
+            else
+            {
+                if (node.mask() && !flags.defined()) flags = empty({0}, options.dtype(kBool));
+                work.values.push_back(internal::tensor::Access::view(node.mask() ? flags : arena, node.shape,
+                    internal::tensor::contiguousStrides(node.shape), offsets[i]));
+                work.commands.push_back({node.a, node.b, i, node.op, node.condition, true});
+            }
+        }
+        for (const auto id : requested) work.outputs.push_back(work.values[id]);
         for (std::size_t i = 0; i + 1 < work.commands.size(); ++i)
         {
             auto& command = work.commands[i];
-            const auto id = command.out;
-            command.keep = std::find(requested.begin(), requested.end(), id) != requested.end() ||
-                std::any_of(work.commands.begin() + i + 2, work.commands.end(),
-                            [id](const auto& next) { return next.a == id || next.b == id; });
+            command.keep = last[command.out] > work.commands[i + 1].out;
         }
+#ifdef PLAMATRIX_WITH_CUDA
+        if (options.device().is_cuda())
+        {
+            // Finish every allocation and contiguous snapshot on the producer
+            // stream before publishing any pointers to the independent job stream.
+            auto& context = *internal::tensor::Access::storage(nodes.front().source).context;
+            internal::cuda::DeviceGuard guard(options.device().index());
+            const auto producer = internal::cuda::NativeAccess::stream(*context.execution);
+            const auto width = internal::tensor::scalarBytes(options.dtype());
+            try
+            {
+                for (std::size_t i = 0; i < nodes.size(); ++i)
+                {
+                    const auto& src = nodes[i].source;
+                    if (!src.defined() || !src.is_contiguous() || !src.numel()) continue;
+                    using internal::tensor::Access;
+                    const auto* from = static_cast<const unsigned char*>(Access::storage(src).pointer());
+                    PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(Access::storage(work.values[i]).pointer(),
+                        from + Access::offset(src) * width, src.numel() * width, cudaMemcpyDeviceToDevice, producer));
+                }
+            }
+            catch (...)
+            {
+                context.execution->synchronize();
+                throw;
+            }
+            context.execution->synchronize();
+        }
+#endif
         return internal::batch::submit(std::move(work), stream);
     }
 } // namespace plamatrix::v1

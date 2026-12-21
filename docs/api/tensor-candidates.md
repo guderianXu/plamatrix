@@ -142,3 +142,15 @@ CUDA 的精确大小 `nonzero/masked_select` 在元素数不超过 INT32_MAX 且
 cmake --build build --target plamatrix_tensor_tests tensor_candidates_example
 ctest --test-dir build --output-on-failure -R Candidates
 ```
+
+## 按块返回三维极值坐标
+
+`block_extrema3d(volume, spatial_border = 1)` 接受 CPU 或 CUDA 的 Float32/Float64 三维张量，
+形状为 [D,H,W]。边距 b 至少为 1。从 (1,b,b) 开始，沿各轴以步长 2 扫描 2×2×2 块。
+每块选择首个最大值和首个最小值。最大值须非负，最小值须非正且位置与最大值不同。
+同块并列取 C 顺序最先者。候选必须严格优于其 26 邻域中所有块外样本，遇到 NaN 比较失败。
+最外侧的深度平面和空间边距内的样本不能输出，但尾块中的这些样本仍参与块内比较。
+
+结果为同设备 Int64 [N,3]，列为深度、行、列。块按 C 顺序排列，每块先最大后最小。
+没有候选时返回 [0,3]。这与逐点的邻域极值掩码语义不同。下游可以检查
+`PLAMATRIX_TENSOR_BLOCK_EXTREMA_API` 判断当前头文件是否提供该函数。

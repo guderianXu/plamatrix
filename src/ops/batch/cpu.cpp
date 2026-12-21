@@ -11,13 +11,23 @@ namespace plamatrix::internal::batch
             auto& out = work.values[command.out];
             const auto* ap = a.data_ptr<T>();
             const auto* bp = b.data_ptr<T>();
-            auto* target = out.data_ptr<T>();
+            const auto& condition = work.values[command.condition];
+            const auto* mask = command.op == Command::Op::Where ? condition.data_ptr<bool>() : nullptr;
+            auto* target = out.dtype() == kBool ? nullptr : out.data_ptr<T>();
+            auto* flags = out.dtype() == kBool ? out.data_ptr<bool>() : nullptr;
 #pragma omp parallel for if (out.numel() > 16384)
             for (Index i = 0; i < out.numel(); ++i)
             {
                 const auto av = ap[a.numel() == 1 ? 0 : i], bv = bp[b.numel() == 1 ? 0 : i];
-                target[i] = command.op == Command::Op::Mul ? av * bv :
-                            command.op == Command::Op::Sub ? av - bv : av + bv;
+                switch (command.op)
+                {
+                case Command::Op::Add: target[i] = av + bv; break;
+                case Command::Op::Sub: target[i] = av - bv; break;
+                case Command::Op::Mul: target[i] = av * bv; break;
+                case Command::Op::Lt: flags[i] = av < bv; break;
+                case Command::Op::Ne: flags[i] = av != bv; break;
+                case Command::Op::Where: target[i] = mask[condition.numel() == 1 ? 0 : i] ? av : bv; break;
+                }
             }
         }
     }

@@ -46,7 +46,7 @@ namespace plamatrix::v1
                 p.stride[axis] = s; p.padding[axis] = pad; p.dilation[axis] = d;
                 shape[shape.size() - D + j] = out;
             }
-            auto result = empty(shape, input.options());
+            auto result = internal::tensor::emptyForWrite(shape, input.options());
             p.count = result.numel();
             const auto x = input.contiguous();
 #ifdef PLAMATRIX_WITH_CUDA
@@ -75,7 +75,7 @@ namespace plamatrix::v1
                 p.input[a] = p.output[a] = input.size(input.dim() - spatial + i);
                 p.kernel[a] = options.kernel_size(); p.padding[a] = options.kernel_size() / 2;
             }
-            auto result = empty(input.sizes(), input.options().dtype(kBool));
+            auto result = internal::tensor::emptyForWrite(input.sizes(), input.options().dtype(kBool));
             const auto x = input.contiguous();
             impl::neighborhood(x, result, p);
             return result;

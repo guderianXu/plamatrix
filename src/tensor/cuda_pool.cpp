@@ -13,6 +13,13 @@ namespace plamatrix::internal::tensor
         : _execution(execution), _device(static_cast<int>(execution.device().index))
     {
 #if CUDART_VERSION >= 11020
+        const auto enabled = [](const char* name)
+        {
+            const auto* value = std::getenv(name);
+            return !value || std::string(value) != "1";
+        };
+        _defer = enabled("PLAMATRIX_TENSOR_SYNC_ALLOCATIONS");
+        _buckets = enabled("PLAMATRIX_TENSOR_EXACT_CACHE");
         const auto* disabled = std::getenv("PLAMATRIX_TENSOR_DISABLE_CUDA_POOL");
         if (disabled && std::string(disabled) == "1") return;
         ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
@@ -72,9 +79,21 @@ namespace plamatrix::internal::tensor
 #endif
     }
 
-    void* CudaPool::allocate(std::size_t bytes)
+    std::size_t CudaPool::capacity(std::size_t bytes) const noexcept
+    {
+        // Eight size classes per octave. Never move tiny buffers into the large quota.
+        if (!_buckets || !_cache || bytes < 64 || bytes > MAX_BLOCK_BYTES) return bytes;
+        std::size_t quantum = 8;
+        while (quantum < bytes / 16) quantum *= 2;
+        const auto rounded = (bytes + quantum - 1) & ~(quantum - 1);
+        return bytes < MIN_BLOCK_BYTES && rounded == MIN_BLOCK_BYTES ? bytes : rounded;
+    }
+
+    void* CudaPool::allocate(std::size_t requested, std::size_t* write_capacity)
     {
 #if CUDART_VERSION >= 11020
+        const auto bytes = write_capacity ? capacity(requested) : requested;
+        if (write_capacity) *write_capacity = bytes;
         ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
         if (_cache)
             if (auto* pointer = _cache->take(bytes))
@@ -85,14 +104,17 @@ namespace plamatrix::internal::tensor
         void* pointer = nullptr;
         const auto stream = cuda::NativeAccess::stream(_execution);
         auto result = cudaMallocFromPoolAsync(&pointer, bytes, _pool, stream);
-        if (result == cudaErrorMemoryAllocation && cachedBytes() != 0)
+        if (result == cudaErrorMemoryAllocation && (cachedBytes() || bytes != requested))
         {
+            // Padding must not make an otherwise viable allocation fail.
             static_cast<void>(cudaGetLastError());
             ++_retries;
-            trim();
-            result = cudaMallocFromPoolAsync(&pointer, bytes, _pool, stream);
+            if (cachedBytes()) trim();
+            if (write_capacity) *write_capacity = requested;
+            result = cudaMallocFromPoolAsync(&pointer, requested, _pool, stream);
         }
         PLAMATRIX_CHECK_CUDA(result);
+        if (write_capacity && _defer) return pointer;
         try
         {
             // empty()/data_ptr() keep their synchronous allocation semantics, including

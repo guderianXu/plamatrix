@@ -57,7 +57,8 @@ namespace plamatrix::internal::tensor
         }
     }
 
-    Storage::Storage(std::shared_ptr<Context> context, ScalarType dtype, Index count, void* borrowed)
+    Storage::Storage(std::shared_ptr<Context> context, ScalarType dtype, Index count, void* borrowed,
+                     bool stream_ordered)
         : context(std::move(context)), dtype(dtype), count(count),
           bytes(0, *this->context->execution), borrowed(borrowed)
     {
@@ -81,7 +82,9 @@ namespace plamatrix::internal::tensor
                 this->context->cuda_pool = std::make_shared<CudaPool>(*this->context->execution);
             if (this->context->cuda_pool->enabled())
             {
-                cuda_data = this->context->cuda_pool->allocate(size);
+                auto& pool = *this->context->cuda_pool;
+                cuda_capacity = size;
+                cuda_data = pool.allocate(size, stream_ordered ? &cuda_capacity : nullptr);
             }
             else
                 bytes = resident_detail::ResidentBuffer<std::uint8_t>(size, *this->context->execution);
@@ -104,7 +107,7 @@ namespace plamatrix::internal::tensor
             auto lock = context->acquire();
             const auto size = allocationBytes(dtype, count);
             context->stats.activeBytes -= size;
-            if (cuda_data) context->cuda_pool->release(cuda_data, size);
+            if (cuda_data) context->cuda_pool->release(cuda_data, cuda_capacity);
         }
 #endif
     }

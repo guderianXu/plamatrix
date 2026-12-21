@@ -136,7 +136,11 @@ namespace plamatrix::internal::tensorops
         }
         else
         {
+            auto lock = tensor::Access::storage(t.out).context->acquire();
             dispatch(t, cudaMetadata(t, overflow, stream), stream);
+            overflow.closeAsyncAllocation();
+            context.synchronize();
+            return;
         }
         overflow.closeAsyncAllocation();
         context.synchronize();

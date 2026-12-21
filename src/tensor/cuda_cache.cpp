@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iterator>
 
 #include "cuda_cache.h"
@@ -23,7 +24,7 @@ namespace plamatrix::internal::tensor
     {
         auto entry = _free.find(bytes);
         if (entry == _free.end()) return nullptr;
-        auto& pointers = entry->second;
+        auto& pointers = entry->second.pointers;
         for (std::size_t i = pointers.size(); i-- > 0;)
         {
             auto* pointer = pointers[i];
@@ -66,11 +67,12 @@ namespace plamatrix::internal::tensor
         }
         while (_cached_blocks >= CudaPool::MAX_CACHED_BLOCKS ||
                bytes > CudaPool::MAX_CACHED_BYTES - _cached_bytes)
-            evictLargest();
+            evict(_cached_blocks >= CudaPool::MAX_CACHED_BLOCKS);
         auto entry = _free.try_emplace(bytes);
         try
         {
-            entry.first->second.push_back(pointer);
+            entry.first->second.pointers.push_back(pointer);
+            entry.first->second.age = ++_clock;
         }
         catch (...)
         {
@@ -91,26 +93,29 @@ namespace plamatrix::internal::tensor
         _blocks.erase(entry);
     }
 
-    void CudaReadyCache::evictLargest()
+    void CudaReadyCache::evict(bool oldest)
     {
-        auto entry = std::prev(_free.end());
-        auto* pointer = entry->second.back();
+        // Evicting the largest class under count pressure gradually pins the
+        // cache to obsolete small sizes. Prefer stale bins in that case.
+        auto entry = oldest ? std::min_element(_free.begin(), _free.end(), [](const auto& a, const auto& b)
+            { return a.second.age < b.second.age; }) : std::prev(_free.end());
+        auto* pointer = entry->second.pointers.back();
 #if CUDART_VERSION >= 11020
         PLAMATRIX_CHECK_CUDA(cudaFreeAsync(pointer, _stream));
 #else
         PLAMATRIX_CHECK_CUDA(cudaFree(pointer)); // Cache construction is disabled on older runtimes.
 #endif
         ++_evictions;
-        entry->second.pop_back();
+        entry->second.pointers.pop_back();
         _cached_bytes -= entry->first;
         --_cached_blocks;
         if (entry->first < CudaPool::MIN_BLOCK_BYTES) --_cached_small_blocks;
-        if (entry->second.empty()) _free.erase(entry);
+        if (entry->second.pointers.empty()) _free.erase(entry);
         forget(pointer);
     }
 
     void CudaReadyCache::clear()
     {
-        while (!_free.empty()) evictLargest();
+        while (!_free.empty()) evict();
     }
 }

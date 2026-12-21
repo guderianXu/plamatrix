@@ -46,7 +46,7 @@ namespace plamatrix::v1
             if (type == kUInt8 || type == kUInt16 || type == kInt32) type = kInt64;
             const auto a = expanded(left.to(type), shape, true);
             const auto b = expanded(right.to(type), shape, true);
-            auto result = empty(shape, left.options().dtype(kBool));
+            auto result = internal::tensor::emptyForWrite(shape, left.options().dtype(kBool));
             impl::predicate(a, b, result, operation);
             return result;
         }
@@ -115,7 +115,7 @@ namespace plamatrix::v1
     Tensor logical_not(const Tensor& input)
     {
         auto mask = flags(input);
-        auto result = empty(mask.sizes(), mask.options());
+        auto result = internal::tensor::emptyForWrite(mask.sizes(), mask.options());
         impl::predicate(mask, mask, result, impl::Predicate::Not);
         return result;
     }

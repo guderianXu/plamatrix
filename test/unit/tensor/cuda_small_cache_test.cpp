@@ -276,7 +276,19 @@ namespace
             PLAMATRIX_CHECK_CUDA(cudaLaunchHostFunc(stream, awaitSmallGate, &gate));
             PLAMATRIX_CHECK_CUDA(cudaMemsetAsync(original, 0x4b, 8, stream));
             input = {};
-            pending = std::async(std::launch::async, [&] { return pm::empty({8}, options()); });
+            // Starting the worker and initializing CUDA on its thread can take
+            // longer than the observation window on a busy host.
+            std::promise<void> entered;
+            auto started = entered.get_future();
+            pending = std::async(std::launch::async, [&, signal = std::move(entered)]() mutable
+            {
+                int device = 0;
+                PLAMATRIX_CHECK_CUDA(cudaGetDevice(&device));
+                auto lock = context->acquire();
+                signal.set_value();
+                return pm::empty({8}, options());
+            });
+            EXPECT_EQ(started.wait_for(std::chrono::seconds(2)), std::future_status::ready);
             EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
             gate.allow = true;
             auto fresh = pending.get();

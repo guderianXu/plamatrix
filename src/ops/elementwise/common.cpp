@@ -83,6 +83,11 @@ namespace plamatrix::internal::tensorops
     {
         if (t.parameters.count == 0) return;
         auto& storage = tensor::Access::storage(t.out);
+#ifdef PLAMATRIX_WITH_CUDA
+        // Linear and inline-metadata CUDA launches own all arguments. Shared scratch
+        // still takes the context lock in the uploaded metadata path.
+        if (t.parameters.kind == Kind::Elementwise && t.out.is_cuda()) return cuda(t);
+#endif
         auto lock = storage.context->acquire();
         if (t.parameters.kind == Kind::Matmul && blas(t)) return;
         switch (t.out.device().type())
@@ -112,7 +117,7 @@ namespace plamatrix::internal::tensorops
     }
     Tensor materialize(const Tensor& input)
     {
-        auto result = empty(input.sizes(), input.options());
+        auto result = tensor::emptyForWrite(input.sizes(), input.options());
         copy(input, result);
         return result;
     }

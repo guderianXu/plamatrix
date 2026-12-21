@@ -33,7 +33,7 @@ namespace plamatrix::v1
             const auto a = impl::expanded(input.to(type), shape), b = impl::expanded(other.to(type), shape);
             if (op == impl::Op::Remainder && !impl::floating(type) && other.eq(0).nonzero().size(0) != 0)
                 throw std::invalid_argument("Integer remainder divisor must be nonzero");
-            auto result = empty(shape, input.options().dtype(type));
+            auto result = internal::tensor::emptyForWrite(shape, input.options().dtype(type));
             auto t = impl::task(a, b, a, result);
             t.parameters.op = static_cast<int>(op);
             impl::run(t);
@@ -46,7 +46,7 @@ namespace plamatrix::v1
                 throw std::invalid_argument("Bool neg/abs are unsupported");
             if (op >= impl::Op::Sqrt && op <= impl::Op::Cos && !impl::floating(type)) type = impl::defaultFloat();
             auto a = input.to(type);
-            auto result = empty(input.sizes(), input.options().dtype(op == impl::Op::IsFinite ? kBool : type));
+            auto result = internal::tensor::emptyForWrite(input.sizes(), input.options().dtype(op == impl::Op::IsFinite ? kBool : type));
             auto t = impl::task(a, a, a, result);
             t.parameters.op = static_cast<int>(op);
             impl::run(t);
@@ -133,7 +133,7 @@ namespace plamatrix::v1
         auto first = bounds.select(0, 0), second = bounds.select(0, 1);
         impl::copy(lower, first); impl::copy(upper, second);
         auto a = input.to(type);
-        auto result = empty(input.sizes(), options);
+        auto result = internal::tensor::emptyForWrite(input.sizes(), options);
         auto t = impl::task(a, bounds, a, result);
         t.parameters.op = static_cast<int>(impl::Op::Clamp);
         impl::run(t);
@@ -151,7 +151,7 @@ namespace plamatrix::v1
         const auto type = impl::promoted(input.dtype(), other.dtype());
         const auto a = impl::expanded(input.to(type), shape), b = impl::expanded(other.to(type), shape);
         const auto c = impl::expanded(condition, shape);
-        auto result = empty(shape, input.options().dtype(type));
+        auto result = internal::tensor::emptyForWrite(shape, input.options().dtype(type));
         auto t = impl::task(a, b, c, result);
         t.parameters.op = static_cast<int>(impl::Op::Where);
         impl::run(t);

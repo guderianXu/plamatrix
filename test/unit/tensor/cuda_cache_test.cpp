@@ -39,6 +39,52 @@ namespace
         }
     };
 
+    TEST_F(TensorCudaCache, InternalBucketsKeepLogicalLengths)
+    {
+#ifdef PLAMATRIX_WITH_CUDA
+        if (!pm::isAvailable(pm::kCUDA, pm::kFloat32)) GTEST_SKIP();
+        const auto input = pm::ones({1100}, options(pm::kFloat32));
+        const auto before = pm::cudaMemoryStats();
+        auto a = input.narrow(0, 0, 1025).mul(2);
+        const auto capacity = pm::internal::tensor::Access::storage(a).cuda_capacity;
+        EXPECT_GE(capacity, 4100u);
+        EXPECT_LE(capacity, 4608u);
+        EXPECT_EQ(pm::cudaMemoryStats().activeBytes, before.activeBytes + 4100);
+        a = {};
+        const auto released = pm::cudaMemoryStats();
+        EXPECT_EQ(released.activeBytes, before.activeBytes);
+        const auto b = input.narrow(0, 0, 1027).mul(3);
+        if (capacity >= 4108) EXPECT_GT(pm::cudaMemoryStats().cacheHits, released.cacheHits);
+        EXPECT_EQ(b.numel(), 1027);
+        const auto host = b.cpu();
+        EXPECT_EQ(host.data_ptr<float>()[1026], 3.0f);
+#endif
+    }
+
+    TEST_F(TensorCudaCache, ConcurrentVariableShapesReleaseAllStorage)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kFloat32)) GTEST_SKIP();
+        const auto base = pm::cudaMemoryStats().activeBytes;
+        for (int workers : {1, 2, 4, 8})
+        {
+            std::vector<std::future<bool>> jobs;
+            for (int j = 0; j < workers; ++j)
+                jobs.emplace_back(std::async(std::launch::async, [this, j]()
+                {
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        const int size = 1025 + 13 * j + i;
+                        auto x = pm::full({size}, i, options(pm::kFloat32));
+                        const auto value = x.mul(2).add(j).cpu();
+                        if (value.data_ptr<float>()[size - 1] != 2 * i + j) return false;
+                    }
+                    return true;
+                }));
+            for (auto& job : jobs) EXPECT_TRUE(job.get());
+            EXPECT_EQ(pm::cudaMemoryStats().activeBytes, base);
+        }
+    }
+
     TEST_F(TensorCudaCache, ExactSizesPreserveLiveViewsAndAreReadyForNativeStreams)
     {
 #ifdef PLAMATRIX_WITH_CUDA
@@ -156,7 +202,19 @@ namespace
             PLAMATRIX_CHECK_CUDA(cudaLaunchHostFunc(stream, awaitGate, &gate));
             PLAMATRIX_CHECK_CUDA(cudaMemsetAsync(original, 0x4b, BYTES, stream));
             input = {}; // Pending Context work requires a completion event before this block can be returned.
-            pending = std::async(std::launch::async, [&] { return pm::empty({BYTES}, options()); });
+            // Starting the worker and initializing CUDA on its thread can take
+            // longer than the observation window on a busy host.
+            std::promise<void> entered;
+            auto started = entered.get_future();
+            pending = std::async(std::launch::async, [&, signal = std::move(entered)]() mutable
+            {
+                int device = 0;
+                PLAMATRIX_CHECK_CUDA(cudaGetDevice(&device));
+                auto lock = context->acquire();
+                signal.set_value();
+                return pm::empty({BYTES}, options());
+            });
+            EXPECT_EQ(started.wait_for(std::chrono::seconds(2)), std::future_status::ready);
             EXPECT_EQ(pending.wait_for(std::chrono::milliseconds(10)), std::future_status::timeout);
             gate.allow = true;
             auto fresh = pending.get();

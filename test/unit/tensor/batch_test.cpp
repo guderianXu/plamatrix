@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <tuple>
 
@@ -36,6 +37,80 @@ namespace
                 GTEST_SKIP();
         }
     };
+
+    TEST_P(TensorBatchTest, MasksBranchesAndMultipleFusionGroups)
+    {
+        const auto input = pm::arange(2054, options()).narrow(0, 3, 2051);
+        pm::TensorBatch graph;
+        const auto x = graph.input(input), b = graph.input(pm::full({}, 5, options()));
+        const auto lt = graph.lt(x, b);
+        const auto chosen = graph.where(lt, b, x);
+        const auto different = graph.ne(chosen, b);
+        auto value = graph.where(different, x, b);
+        for (int i = 0; i < 17; ++i) value = graph.add(value, b);
+        const auto branch = graph.where(lt, x, value);
+        EXPECT_THROW(graph.where(x, x, b), std::invalid_argument);
+        EXPECT_THROW(graph.mul(lt, b), std::invalid_argument);
+        const auto result = graph.submit({branch, different, chosen, lt, branch}).wait();
+        EXPECT_EQ(&pm::internal::tensor::Access::storage(result[0]),
+                  &pm::internal::tensor::Access::storage(result[4]));
+        const auto y = result[0].cpu().to(pm::kInt64);
+        const auto mask = result[1].cpu();
+        const auto c = result[2].cpu().to(pm::kInt64);
+        const auto less = result[3].cpu();
+        ASSERT_EQ(mask.dtype(), pm::kBool);
+        for (pm::Index i = 0; i < input.numel(); ++i)
+        {
+            const auto n = i + 3;
+            ASSERT_EQ(y.data_ptr<pm::Index>()[i], n < 5 ? n : n + 85);
+            ASSERT_EQ(mask.data_ptr<bool>()[i], n > 5);
+            ASSERT_EQ(c.data_ptr<pm::Index>()[i], n < 5 ? 5 : n);
+            ASSERT_EQ(less.data_ptr<bool>()[i], n < 5);
+        }
+    }
+
+    TEST_P(TensorBatchTest, PreservesIntermediateRoundingNaNAndNegativeZero)
+    {
+        const bool fp32 = std::get<1>(GetParam()) == pm::kFloat32;
+        const double step = std::ldexp(1.0, fp32 ? -13 : -28);
+        pm::TensorBatch graph;
+        const auto one = graph.input(pm::ones({9}, options()));
+        const auto a = graph.input(pm::full({9}, 1 + step, options()));
+        const auto b = graph.input(pm::full({9}, 1 - step, options()));
+        const auto nan = graph.input(pm::full({9}, std::numeric_limits<double>::quiet_NaN(), options()));
+        const auto minus = graph.input(pm::full({9}, -1, options()));
+        // FMA contraction would leave a nonzero residual instead of rounding the product to one.
+        const auto residual = graph.sub(graph.mul(a, b), one);
+        const auto negative = graph.mul(residual, minus);
+        const auto unordered = graph.ne(nan, nan);
+        const auto chosen = graph.where(unordered, negative, nan);
+        const auto below = graph.lt(nan, one);
+        const auto outputs = graph.submit({chosen, below}).wait();
+        const auto host = outputs[0].cpu();
+        const auto mask = outputs[1].cpu();
+        for (pm::Index i = 0; i < host.numel(); ++i)
+        {
+            const double v = fp32 ? host.data_ptr<float>()[i] : host.data_ptr<double>()[i];
+            ASSERT_EQ(v, 0);
+            ASSERT_TRUE(std::signbit(v));
+            ASSERT_FALSE(mask.data_ptr<bool>()[i]);
+        }
+    }
+
+    TEST_P(TensorBatchTest, ReusesOnlyDeadSlotsAndBroadcastsScalarMask)
+    {
+        pm::TensorBatch graph;
+        const auto x = graph.input(pm::ones({1027}, options()));
+        const auto b = graph.input(pm::full({}, 2, options()));
+        const auto mask = graph.ne(b, b);
+        auto value = graph.where(mask, b, x);
+        for (int i = 0; i < 32; ++i) value = graph.add(value, b);
+        const auto out = graph.submit({value}).wait().front();
+        EXPECT_EQ(pm::internal::tensor::Access::storage(out).count, 2 * out.numel());
+        const auto y = out.cpu().to(pm::kInt64);
+        for (pm::Index i = 0; i < y.numel(); ++i)
+            ASSERT_EQ(y.data_ptr<pm::Index>()[i], 65);
+    }
 
     TEST_P(TensorBatchTest, SnapshotStridedInputsAndBranchingOutliveBuilder)
     {

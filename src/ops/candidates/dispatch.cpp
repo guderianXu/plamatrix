@@ -22,6 +22,9 @@ namespace plamatrix::internal::candidates
             adapted.b = &b;
         }
         auto& storage = tensor::Access::storage(*task.a);
+#ifdef PLAMATRIX_WITH_CUDA
+        if (task.operation == Operation::Predicate && task.a->is_cuda()) return cuda(adapted);
+#endif
         auto lock = storage.context->acquire();
         switch (task.a->device().type())
         {

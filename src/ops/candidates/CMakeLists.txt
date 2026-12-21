@@ -1,6 +1,6 @@
-target_sources(plamatrix PRIVATE masking.cpp pooling.cpp dispatch.cpp cpu.cpp)
+target_sources(plamatrix PRIVATE block_extrema.cpp masking.cpp pooling.cpp dispatch.cpp cpu.cpp)
 if(PLAMATRIX_WITH_CUDA)
-    target_sources(plamatrix PRIVATE cuda.cu cuda_compact.cu cuda_predicate.cu cuda_coordinates.cu cuda_pooling.cu)
+    target_sources(plamatrix PRIVATE block_extrema.cu cuda.cu cuda_compact.cu cuda_predicate.cu cuda_coordinates.cu cuda_pooling.cu)
 endif()
 if(PLAMATRIX_WITH_OPENCL)
     target_sources(plamatrix PRIVATE opencl.cpp)

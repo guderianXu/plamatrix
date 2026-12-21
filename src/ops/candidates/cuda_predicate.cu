@@ -81,9 +81,8 @@ namespace plamatrix::internal::candidates
         if (type == kUInt8 || type == kUInt16 || type == kInt32) type = kInt64;
         const auto scalar = wrappedValue(value, wrapped_type);
         auto& owner = *tensor::Access::storage(input).context;
-        auto lock = owner.acquire();
         const auto source = input.to(type);
-        output = empty(input.sizes(), input.options().dtype(kBool));
+        output = tensor::emptyForWrite(input.sizes(), input.options().dtype(kBool));
         if (output.numel() == 0) return true;
         ::plamatrix::internal::cuda::DeviceGuard device_guard(input.device().index());
         const auto stream = cuda::NativeAccess::stream(*owner.execution);

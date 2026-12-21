@@ -5,10 +5,13 @@
 
 namespace plamatrix::internal::batch
 {
+    enum class Operation { Add, Sub, Mul, Lt, Ne, Where };
     struct Command
     {
         std::size_t a, b, out;
-        enum class Op { Add, Sub, Mul } op;
+        using Op = Operation;
+        Op op;
+        std::size_t condition = 0;
         bool keep = true;
     };
     struct Work
